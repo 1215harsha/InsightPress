@@ -1,5 +1,5 @@
 import os
-import google.generativeai as genai
+from google import genai
 from dotenv import load_dotenv
 import pandas as pd
 
@@ -14,7 +14,7 @@ def narrate_chart(chart, df):
         sample = []
 
     try:
-        genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
+        client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
         prompt = f"""
 You are a data analyst. Explain the following chart for a business reader:
 - Chart Type: {chart.get('type')}
@@ -24,8 +24,10 @@ You are a data analyst. Explain the following chart for a business reader:
 - Data Sample: {sample}
 In 2-3 sentences, describe what this chart shows, mention any visible trends, clusters, or outliers, and provide an actionable insight if possible.
 """
-        model = genai.GenerativeModel("gemini-2.0-flash")
-        response = model.generate_content(prompt)
+        response = client.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=prompt
+        )
         return response.text.strip()
     except Exception as e:
-        return "Narrative temporarily unavailable (API limit or configuration). The chart shows the described variables and their relationships visually."
+        return f"Narrative temporarily unavailable: {e}. The chart shows the described variables and their relationships visually."

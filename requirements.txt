@@ -3,8 +3,8 @@ pandas
 ydata-profiling
 matplotlib
 prophet
-google-generativeai
-weasyprint
+google-genai
+fpdf2
 jinja2
 pmdarima
 scikit-learn
