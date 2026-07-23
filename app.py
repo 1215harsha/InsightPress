@@ -479,6 +479,18 @@ with st.sidebar:
 - 🏷️ **Categorical columns** → Bar charts, groupings
     """)
     st.markdown("---")
+    st.markdown("### 🔑 Gemini API Key")
+    st.markdown("""
+Free tier gives **50 requests/day**. If you hit the limit the app switches to offline mode automatically.
+
+Get a free key → [ai.google.dev](https://ai.google.dev)
+
+Add it to your `.env` file:
+```
+GOOGLE_API_KEY=your_key_here
+```
+    """)
+    st.markdown("---")
     st.caption("Built with ❤️ using Streamlit + Gemini AI")
 
 # ── File upload section ────────────────────────────────────
@@ -567,12 +579,24 @@ if uploaded_file:
     </div>
     """, unsafe_allow_html=True)
     
-    with st.spinner("🎯 AI is selecting the most insightful charts for your data..."):
+    with st.spinner("🎯 Selecting the most insightful charts for your data..."):
         try:
             chart_plan = plan_charts(profile_json)
+            if chart_plan:
+                st.success(f"✅ {len(chart_plan)} charts planned successfully.")
         except Exception as e:
-            st.error(f"Error planning charts: {e}")
-            chart_plan = []
+            err_str = str(e)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
+                st.warning(
+                    "⚠️ **Gemini API Quota Exhausted** — Running in offline mode with rule-based chart planning. "
+                    "AI narrations will also use statistical summaries instead. "
+                    "To restore AI features: get a new API key at [ai.google.dev](https://ai.google.dev) and update your `.env` file."
+                )
+                from modules.chart_planner import _rule_based_plan
+                chart_plan = _rule_based_plan(profile_json)
+            else:
+                st.error(f"Error planning charts: {e}")
+                chart_plan = []
         
         # Display chart recommendations
         st.markdown("**🎨 AI-Recommended Visualizations:**")

@@ -1,21 +1,65 @@
 import os
-from google import genai
-from dotenv import load_dotenv
+import time
+import random
 import pandas as pd
+from dotenv import load_dotenv
 
 load_dotenv()
 
 
+def _call_with_retry(fn, max_retries=3, base_delay=5):
+    for attempt in range(max_retries):
+        try:
+            return fn()
+        except Exception as e:
+            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+                if attempt < max_retries - 1:
+                    time.sleep(base_delay * (2 ** attempt) + random.uniform(0, 2))
+                    continue
+            raise
+    raise RuntimeError("Max retries exceeded.")
+
+
+def _fallback_narration(chart, df):
+    """Generate a basic statistical narration without AI."""
+    chart_type = chart.get("type", "chart")
+    cols = [c for c in chart.get("columns", []) if c in df.columns]
+    title = chart.get("title", "")
+
+    if not cols:
+        return f"This {chart_type} chart shows the relationship between the selected variables."
+
+    descriptions = []
+    for col in cols[:2]:
+        if pd.api.types.is_numeric_dtype(df[col]):
+            mn = round(df[col].mean(), 2)
+            mx = round(df[col].max(), 2)
+            mi = round(df[col].min(), 2)
+            descriptions.append(f"**{col}** ranges from {mi} to {mx} with an average of {mn}")
+        else:
+            top = df[col].value_counts().index[0] if not df[col].empty else "N/A"
+            n_unique = df[col].nunique()
+            descriptions.append(f"**{col}** has {n_unique} unique values; most common is '{top}'")
+
+    summary = ". ".join(descriptions)
+    return f"{title}: {summary}. Review this chart to identify patterns, outliers, or opportunities for optimization."
+
+
 def narrate_chart(chart, df):
+    api_key = os.getenv("GOOGLE_API_KEY")
     try:
         cols = [c for c in chart.get("columns", []) if c in df.columns]
         sample = df[cols].head(10).to_dict(orient='records') if cols else []
     except Exception:
         sample = []
 
-    try:
-        client = genai.Client(api_key=os.getenv("GOOGLE_API_KEY"))
-        prompt = f"""
+    if api_key:
+        try:
+            from google import genai
+
+            def _ai_call():
+                client = genai.Client(api_key=api_key)
+                prompt = f"""
 You are a data analyst. Explain the following chart for a business reader:
 - Chart Type: {chart.get('type')}
 - Columns: {', '.join(cols) if cols else 'N/A'}
@@ -24,10 +68,17 @@ You are a data analyst. Explain the following chart for a business reader:
 - Data Sample: {sample}
 In 2-3 sentences, describe what this chart shows, mention any visible trends, clusters, or outliers, and provide an actionable insight if possible.
 """
-        response = client.models.generate_content(
-            model="gemini-2.0-flash",
-            contents=prompt
-        )
-        return response.text.strip()
-    except Exception as e:
-        return f"Narrative temporarily unavailable: {e}. The chart shows the described variables and their relationships visually."
+                response = client.models.generate_content(
+                    model="gemini-2.0-flash",
+                    contents=prompt
+                )
+                return response.text.strip()
+
+            return _call_with_retry(_ai_call)
+
+        except Exception as e:
+            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
+                return _fallback_narration(chart, df)
+            return f"AI narration unavailable: {e}"
+
+    return _fallback_narration(chart, df)
