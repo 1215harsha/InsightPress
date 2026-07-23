@@ -21,12 +21,24 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
-# API Key Validation
+# API Key Validation — supports local .env AND Streamlit Cloud secrets
 from dotenv import load_dotenv
 load_dotenv()
+
+# Prefer Streamlit secrets (cloud), fall back to .env (local)
 if not os.getenv("GOOGLE_API_KEY"):
-    st.error("⚠️ GOOGLE_API_KEY is not set. Please add it to your .env file or Streamlit secrets to enable AI features.")
-    st.stop()
+    try:
+        google_key = st.secrets.get("GOOGLE_API_KEY", "")
+        if google_key:
+            os.environ["GOOGLE_API_KEY"] = google_key
+    except Exception:
+        pass
+
+if not os.getenv("GOOGLE_API_KEY"):
+    st.warning(
+        "⚠️ **GOOGLE_API_KEY not set** — AI features will use offline fallback mode. "
+        "Add your key to `.env` (local) or Streamlit secrets (cloud) to enable full AI capabilities."
+    )
 
 # Custom CSS with enhanced styling and background
 st.markdown("""
