@@ -1,8 +1,21 @@
 from weasyprint import HTML
 from jinja2 import Template
 import tempfile
+import json
 
 def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, forecast, narrative, quality_notes=None, recommendations=None):
+    # Format the data profile JSON properly
+    try:
+        if isinstance(data_profile, str):
+            # Try to parse and format JSON
+            parsed_json = json.loads(data_profile)
+            formatted_profile = json.dumps(parsed_json, indent=2, ensure_ascii=False)
+        else:
+            # If it's already a dict, format it
+            formatted_profile = json.dumps(data_profile, indent=2, ensure_ascii=False)
+    except (json.JSONDecodeError, TypeError):
+        # Fallback to original if not valid JSON
+        formatted_profile = str(data_profile)
     template = """
     <html>
     <head>
@@ -18,7 +31,9 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
       <h2>Executive Summary</h2>
       <p>{{ narrative }}</p>
       <h2>Dataset Profile</h2>
-      <pre>{{ data_profile }}</pre>
+      <div class="json-profile">
+        <pre style="background-color: #f8f9fa; padding: 16px; border-radius: 4px; overflow-x: auto; white-space: pre-wrap; word-wrap: break-word; font-size: 11px; line-height: 1.3; border: 1px solid #e9ecef; max-height: 400px; overflow-y: auto;">{{ formatted_profile }}</pre>
+      </div>
       <h2>Charts and Visual Explanations</h2>
       {% for chart, explanation in charts %}
         <div class="chart-section">
@@ -46,6 +61,7 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
     html = Template(template).render(
         cover_title=cover_title,
         data_profile=data_profile,
+        formatted_profile=formatted_profile,
         charts=zip(chart_infos, chart_narrations),
         forecast=forecast,
         narrative=narrative,

@@ -10,53 +10,720 @@ from modules.chart_narrator import narrate_chart
 from modules.pdf_compositor import compose_pdf
 import pandas as pd
 import os
+import json
 
-st.set_page_config(page_title="InsightPress", layout="wide")
-st.title("InsightPress: Data → Insight PDF with Forecasts and Narratives")
+# Custom CSS for modern styling
+st.set_page_config(
+    page_title="InsightPress", 
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
 
-uploaded_file = st.file_uploader("Upload your CSV file", type=["csv"])
+# Custom CSS with enhanced styling and background
+st.markdown("""
+<style>
+    /* Global background with subtle pattern */
+    .main {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        background-image: 
+            radial-gradient(circle at 20% 80%, rgba(120, 119, 198, 0.3) 0%, transparent 50%),
+            radial-gradient(circle at 80% 20%, rgba(255, 119, 198, 0.3) 0%, transparent 50%),
+            radial-gradient(circle at 40% 40%, rgba(120, 219, 255, 0.2) 0%, transparent 50%);
+        min-height: 100vh;
+        padding: 2rem 0;
+    }
+    
+    /* Statistical background elements */
+    .stats-bg {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+        z-index: -1;
+        opacity: 0.1;
+    }
+    
+    .stats-bg::before {
+        content: "📊 📈 🔮 📋 📊 📈 🔮 📋";
+        position: absolute;
+        top: 10%;
+        left: 5%;
+        font-size: 2rem;
+        animation: float 6s ease-in-out infinite;
+    }
+    
+    .stats-bg::after {
+        content: "∑ ∫ π σ μ ∞";
+        position: absolute;
+        top: 60%;
+        right: 10%;
+        font-size: 1.5rem;
+        animation: float 8s ease-in-out infinite reverse;
+    }
+    
+    @keyframes float {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-20px); }
+    }
+    
+    /* Main container with glassmorphism */
+    .main-container {
+        background: rgba(255, 255, 255, 0.95);
+        backdrop-filter: blur(10px);
+        border-radius: 20px;
+        padding: 2rem;
+        margin: 0 auto;
+        max-width: 1400px;
+        box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        color: #000000 !important;
+    }
+    
+    /* Enhanced header with 3D effect */
+    .main-header {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        padding: 3rem 2rem;
+        border-radius: 20px;
+        margin-bottom: 2rem;
+        color: white;
+        text-align: center;
+        position: relative;
+        overflow: hidden;
+        box-shadow: 0 15px 35px rgba(102, 126, 234, 0.3);
+    }
+    
+    .main-header::before {
+        content: "";
+        position: absolute;
+        top: -50%;
+        left: -50%;
+        width: 200%;
+        height: 200%;
+        background: linear-gradient(45deg, transparent, rgba(255,255,255,0.1), transparent);
+        animation: shine 3s infinite;
+    }
+    
+    @keyframes shine {
+        0% { transform: translateX(-100%) translateY(-100%) rotate(45deg); }
+        100% { transform: translateX(100%) translateY(100%) rotate(45deg); }
+    }
+    
+    .main-header h1 {
+        color: white !important;
+        font-size: 3.5rem;
+        font-weight: 800;
+        margin: 0;
+        text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        position: relative;
+        z-index: 1;
+    }
+    
+    .main-header p {
+        color: rgba(255,255,255,0.95);
+        font-size: 1.3rem;
+        margin: 1rem 0 0 0;
+        font-weight: 300;
+        position: relative;
+        z-index: 1;
+    }
+    
+    /* Enhanced card styling with glassmorphism */
+    .stCard {
+        background: rgba(255, 255, 255, 0.9);
+        backdrop-filter: blur(10px);
+        border-radius: 15px;
+        padding: 2rem;
+        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        margin-bottom: 1.5rem;
+        transition: all 0.3s ease;
+        color: #000000 !important;
+    }
+    
+    .stCard:hover {
+        transform: translateY(-5px);
+        box-shadow: 0 15px 40px rgba(0, 0, 0, 0.15);
+    }
+    
+    /* Ensure all text in white containers is black */
+    .stCard h1, .stCard h2, .stCard h3, .stCard h4, .stCard h5, .stCard h6,
+    .stCard p, .stCard span, .stCard div {
+        color: #000000 !important;
+    }
+    
+    /* Enhanced button styling */
+    .stButton > button {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        border: none;
+        border-radius: 12px;
+        padding: 0.8rem 2rem;
+        font-weight: 700;
+        font-size: 1.1rem;
+        transition: all 0.3s ease;
+        box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
+        position: relative;
+        overflow: hidden;
+    }
+    
+    .stButton > button::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: -100%;
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
+        transition: left 0.5s;
+    }
+    
+    .stButton > button:hover::before {
+        left: 100%;
+    }
+    
+    .stButton > button:hover {
+        transform: translateY(-3px) scale(1.05);
+        box-shadow: 0 8px 25px rgba(102, 126, 234, 0.4);
+    }
+    
+    /* Enhanced success message */
+    .success-box {
+        background: linear-gradient(135deg, #56ab2f 0%, #a8e6cf 100%);
+        color: white;
+        padding: 1.5rem;
+        border-radius: 15px;
+        margin: 1.5rem 0;
+        text-align: center;
+        font-weight: 700;
+        font-size: 1.1rem;
+        box-shadow: 0 8px 25px rgba(86, 171, 47, 0.3);
+        animation: pulse 2s infinite;
+    }
+    
+    @keyframes pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.02); }
+    }
+    
+    /* Enhanced section headers */
+    .section-header {
+        background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+        color: white;
+        padding: 1.5rem 2rem;
+        border-radius: 15px;
+        margin: 2.5rem 0 1.5rem 0;
+        font-weight: 700;
+        font-size: 1.4rem;
+        box-shadow: 0 8px 25px rgba(240, 147, 251, 0.3);
+        position: relative;
+        overflow: hidden;
+    }
+    
+    .section-header::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
+        animation: slide 2s infinite;
+    }
+    
+    @keyframes slide {
+        0% { transform: translateX(-100%); }
+        100% { transform: translateX(100%); }
+    }
+    
+    /* Enhanced forecast section */
+    .forecast-section {
+        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        color: white;
+        padding: 2rem;
+        border-radius: 20px;
+        margin: 1.5rem 0;
+        box-shadow: 0 15px 35px rgba(102, 126, 234, 0.3);
+        position: relative;
+        overflow: hidden;
+    }
+    
+    .forecast-section::before {
+        content: "🔮";
+        position: absolute;
+        top: -10px;
+        right: -10px;
+        font-size: 4rem;
+        opacity: 0.1;
+        animation: rotate 10s linear infinite;
+    }
+    
+    @keyframes rotate {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+    }
+    
+    /* Enhanced metric cards */
+    .metric-card {
+        background: rgba(255, 255, 255, 0.95);
+        backdrop-filter: blur(10px);
+        border-radius: 15px;
+        padding: 1.5rem;
+        text-align: center;
+        box-shadow: 0 8px 25px rgba(0,0,0,0.1);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        transition: all 0.3s ease;
+        position: relative;
+        overflow: hidden;
+        color: #000000 !important;
+    }
+    
+    .metric-card::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 100%;
+        height: 4px;
+        background: linear-gradient(90deg, #667eea, #764ba2, #f093fb);
+    }
+    
+    .metric-card:hover {
+        transform: translateY(-5px);
+        box-shadow: 0 15px 35px rgba(0,0,0,0.15);
+    }
+    
+    .metric-value {
+        font-size: 2rem;
+        font-weight: 800;
+        background: linear-gradient(135deg, #667eea, #764ba2);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        background-clip: text;
+    }
+    
+    .metric-label {
+        font-size: 1rem;
+        color: #666;
+        margin-top: 0.8rem;
+        font-weight: 600;
+    }
+    
+    /* Enhanced file uploader */
+    .stFileUploader > div > div {
+        border: 3px dashed #667eea;
+        border-radius: 15px;
+        background: rgba(102, 126, 234, 0.05);
+        padding: 2rem;
+        transition: all 0.3s ease;
+        color: #000000 !important;
+    }
+    
+    .stFileUploader > div > div:hover {
+        border-color: #764ba2;
+        background: rgba(102, 126, 234, 0.1);
+        transform: scale(1.02);
+    }
+    
+    /* Enhanced progress indicators */
+    .stProgress > div > div > div {
+        background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
+        border-radius: 10px;
+    }
+    
+    /* Enhanced sidebar */
+    .css-1d391kg {
+        background: linear-gradient(180deg, rgba(248, 249, 250, 0.9) 0%, rgba(233, 236, 239, 0.9) 100%);
+        backdrop-filter: blur(10px);
+        color: #000000 !important;
+    }
+    
+    /* Chart container styling */
+    .chart-container {
+        background: rgba(255, 255, 255, 0.9);
+        backdrop-filter: blur(10px);
+        border-radius: 15px;
+        padding: 1.5rem;
+        margin: 1rem 0;
+        box-shadow: 0 8px 25px rgba(0, 0, 0, 0.1);
+        border: 1px solid rgba(255, 255, 255, 0.2);
+        color: #000000 !important;
+    }
+    
+    /* Floating elements */
+    .floating-element {
+        position: fixed;
+        font-size: 2rem;
+        opacity: 0.1;
+        animation: float 6s ease-in-out infinite;
+        pointer-events: none;
+        z-index: -1;
+    }
+    
+    .floating-element:nth-child(1) { top: 10%; left: 5%; animation-delay: 0s; }
+    .floating-element:nth-child(2) { top: 20%; right: 10%; animation-delay: 1s; }
+    .floating-element:nth-child(3) { top: 60%; left: 15%; animation-delay: 2s; }
+    .floating-element:nth-child(4) { top: 80%; right: 5%; animation-delay: 3s; }
+    
+    /* Global text color rules for white containers */
+    div[data-testid="stExpander"] {
+        color: #000000 !important;
+    }
+    
+    div[data-testid="stExpander"] h1, div[data-testid="stExpander"] h2, 
+    div[data-testid="stExpander"] h3, div[data-testid="stExpander"] h4,
+    div[data-testid="stExpander"] p, div[data-testid="stExpander"] span {
+        color: #000000 !important;
+    }
+    
+    /* Ensure all Streamlit elements in white containers have black text */
+    .stMarkdown, .stText, .stJson, .stDataFrame {
+        color: #000000 !important;
+    }
+    
+    /* Override any white text in white containers */
+    .main-container * {
+        color: #000000 !important;
+    }
+    
+    /* Exception for colored headers and buttons */
+    .main-header *, .section-header *, .forecast-section *, 
+    .stButton > button, .success-box * {
+        color: inherit !important;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+# Background elements and main container
+st.markdown("""
+<div class="stats-bg"></div>
+<div class="floating-element">📊</div>
+<div class="floating-element">📈</div>
+<div class="floating-element">🔮</div>
+<div class="floating-element">📋</div>
+""", unsafe_allow_html=True)
+
+# Main container wrapper
+st.markdown("""
+<div class="main-container">
+""", unsafe_allow_html=True)
+
+# Enhanced header with animations
+st.markdown("""
+<div class="main-header">
+    <h1>🚀 InsightPress</h1>
+    <p>Transform Your Data into Beautiful Insights with AI-Powered Analysis & Forecasting</p>
+    <div style="margin-top: 1rem; font-size: 0.9rem; opacity: 0.8;">
+        ✨ Advanced Analytics • 🤖 AI-Powered • 📊 Interactive Visualizations • 🔮 Predictive Forecasting
+    </div>
+</div>
+""", unsafe_allow_html=True)
+
+# File upload section
+st.markdown("""
+<div class="section-header">
+    📁 Upload Your Data
+</div>
+""", unsafe_allow_html=True)
+
+uploaded_file = st.file_uploader(
+    "Choose a CSV file to analyze", 
+    type=["csv"],
+    help="Upload your dataset to get started with automated analysis"
+)
+
 if uploaded_file:
     df = pd.read_csv(uploaded_file)
-    st.success("CSV uploaded! Starting analysis...")
+    st.markdown("""
+    <div class="success-box">
+        ✅ CSV uploaded successfully! Starting automated analysis...
+    </div>
+    """, unsafe_allow_html=True)
 
     # 1. Data Profiling
-    with st.spinner("Profiling data..."):
+    st.markdown("""
+    <div class="section-header">
+        📊 Data Profiling & Analysis
+    </div>
+    """, unsafe_allow_html=True)
+    
+    with st.spinner("🔍 Analyzing your data structure and patterns..."):
         profile_json, profile_summary = profile_data(df)
-        st.json(profile_summary)
+        
+        # Display key metrics in cards
+        col1, col2, col3, col4 = st.columns(4)
+        
+        with col1:
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{len(df)}</div>
+                <div class="metric-label">Total Rows</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        with col2:
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{len(df.columns)}</div>
+                <div class="metric-label">Columns</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        with col3:
+            numeric_cols = len(df.select_dtypes(include='number').columns)
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{numeric_cols}</div>
+                <div class="metric-label">Numeric Columns</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        with col4:
+            missing_pct = round((df.isnull().sum().sum() / (len(df) * len(df.columns))) * 100, 1)
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{missing_pct}%</div>
+                <div class="metric-label">Missing Data</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        # Show detailed profile in expander
+        with st.expander("📋 Detailed Data Profile", expanded=False):
+            st.json(profile_summary)
 
     # 2. Chart Planning (via Gemini prompt)
-    with st.spinner("Selecting best charts..."):
+    st.markdown("""
+    <div class="section-header">
+        📈 Chart Planning & Visualization
+    </div>
+    """, unsafe_allow_html=True)
+    
+    with st.spinner("🎯 AI is selecting the most insightful charts for your data..."):
         chart_plan = plan_charts(profile_json)
-        st.write("Recommended Charts:", chart_plan)
+        
+        # Display chart recommendations
+        st.markdown("**🎨 AI-Recommended Visualizations:**")
+        for i, chart in enumerate(chart_plan, 1):
+            chart_type = chart.get('type', 'Unknown')
+            columns = chart.get('columns', [])
+            rationale = chart.get('rationale', 'No rationale provided')
+            
+            st.markdown(f"""
+            <div style="background: white; padding: 1rem; border-radius: 8px; border-left: 4px solid #667eea; margin: 0.5rem 0;">
+                <strong>Chart {i}: {chart_type}</strong><br>
+                <small>📊 Columns: {', '.join(columns) if columns else 'Auto-selected'}</small><br>
+                <small>💡 Why: {rationale}</small>
+            </div>
+            """, unsafe_allow_html=True)
 
-    with st.spinner("Building charts..."):
+    with st.spinner("🎨 Generating beautiful visualizations..."):
         chart_infos = build_charts(df, chart_plan)
-        for chart in chart_infos:
-            st.image(chart["img_path"], caption=chart["title"])
+        
+        # Display charts in a grid with enhanced styling
+        st.markdown("**📊 Generated Visualizations:**")
+        for i, chart in enumerate(chart_infos):
+            # Chart header
+            st.markdown(f"""
+            <div style="display: flex; align-items: center; margin-bottom: 1rem;">
+                <h3 style="margin: 0; color: #667eea;">📈 {chart['title']}</h3>
+                <div style="margin-left: auto; background: linear-gradient(135deg, #667eea, #764ba2); color: white; padding: 0.5rem 1rem; border-radius: 20px; font-size: 0.8rem; font-weight: 600;">
+                    Chart {i+1}
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            # Chart content in columns
+            col1, col2 = st.columns([2, 1])
+            with col1:
+                st.markdown("""
+                <div class="chart-container">
+                """, unsafe_allow_html=True)
+                st.image(chart["img_path"], use_column_width=True)
+                st.markdown("</div>", unsafe_allow_html=True)
+            with col2:
+                st.markdown(f"""
+                <div style="background: linear-gradient(135deg, #f8f9fa, #e9ecef); padding: 1.5rem; border-radius: 10px; border-left: 4px solid #667eea; height: fit-content;">
+                    <h4 style="margin: 0 0 1rem 0; color: #667eea;">📊 Chart Details</h4>
+                    <p style="margin: 0.5rem 0;"><strong>Type:</strong> {chart.get('type', 'Unknown')}</p>
+                    <p style="margin: 0.5rem 0;"><strong>Columns:</strong> {', '.join(chart.get('columns', []))}</p>
+                    <p style="margin: 0.5rem 0;"><strong>Status:</strong> ✅ Generated</p>
+                </div>
+                """, unsafe_allow_html=True)
 
-    # 4. Generate narrations for each chart
-    with st.spinner("Generating chart explanations..."):
-        chart_narrations = []
-        for chart in chart_infos:
-            narration = narrate_chart(chart, df)
-            st.write(f"**{chart['title']}**: {narration}")
-            chart_narrations.append(narration)
+    # 4. Generate narrations for each chart (on demand, cached in session)
+    st.markdown("""
+    <div class="section-header">
+        📝 AI-Generated Chart Explanations
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if 'chart_narrations' not in st.session_state:
+        st.session_state['chart_narrations'] = None
+    if 'plan_hash' not in st.session_state:
+        st.session_state['plan_hash'] = None
 
-    # 4. Time-Series Forecasting (if date columns)
-    with st.spinner("Checking for time-series columns..."):
-        forecast_result = forecast_series(df, chart_plan)
-        if forecast_result:
-            st.image(forecast_result['forecast_plot'])
-            st.write("Forecast MAPE:", forecast_result['mape'])
+    current_plan_hash = json.dumps([
+        {"type": c.get('type'), "columns": c.get('columns'), "rationale": c.get('rationale')}
+        for c in chart_plan
+    ], sort_keys=True)
 
-    # 5. Narrative Generation (Gemini or GPT)
-    with st.spinner("Generating natural-language summary..."):
-        narrative = generate_narrative(profile_summary, chart_plan, forecast_result)
-        st.write(narrative)
+    if st.button("🤖 Generate AI Explanations") or (st.session_state['chart_narrations'] is None and st.session_state['plan_hash'] != current_plan_hash):
+        with st.spinner("🧠 AI is analyzing your charts and generating insights..."):
+            narrs = []
+            for chart in chart_infos:
+                narrs.append(narrate_chart(chart, df))
+            st.session_state['chart_narrations'] = narrs
+            st.session_state['plan_hash'] = current_plan_hash
+
+    chart_narrations = st.session_state['chart_narrations'] or []
+    for i, (chart, narration) in enumerate(zip(chart_infos, chart_narrations)):
+        st.markdown(f"""
+        <div style="background: white; padding: 1.5rem; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin: 1rem 0; border-left: 4px solid #f093fb;">
+            <h4>📊 {chart['title']}</h4>
+            <p style="color: #666; line-height: 1.6;">{narration}</p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # 4. Time-Series Forecasting with user controls
+    st.markdown("""
+    <div class="forecast-section">
+        <h2 style="color: white; margin: 0 0 1rem 0;">🔮 Time Series Forecasting</h2>
+        <p style="color: rgba(255,255,255,0.9); margin: 0;">Choose your forecasting method and parameters, or let AI auto-detect the best settings.</p>
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if 'forecast_result' not in st.session_state:
+        st.session_state['forecast_result'] = None
+
+    with st.expander("⚙️ Forecast Settings", expanded=False):
+        col1, col2 = st.columns(2)
+        with col1:
+            date_col = st.selectbox(
+                "📅 Date Column", 
+                options=[c for c in df.columns if c in df.columns], 
+                index=(list(df.columns).index('date') if 'date' in df.columns else 0),
+                help="Select the column containing date/time information"
+            )
+            numeric_cols = list(df.select_dtypes(include='number').columns)
+            target_col = st.selectbox(
+                "📊 Target Column", 
+                options=numeric_cols if numeric_cols else [''], 
+                index=(numeric_cols.index('cases') if 'cases' in numeric_cols else 0 if numeric_cols else 0),
+                help="Select the numeric column you want to forecast"
+            )
+        with col2:
+            method = st.selectbox(
+                "🤖 Forecasting Method", 
+                options=["Prophet", "ARIMA", "ML"], 
+                index=0,
+                help="Prophet: Best for seasonal data | ARIMA: Traditional time series | ML: Machine learning approach"
+            )
+            horizon = st.slider(
+                "📈 Forecast Horizon (days)", 
+                min_value=14, 
+                max_value=365, 
+                value=90, 
+                step=7,
+                help="How many days into the future to forecast"
+            )
+
+    if st.button("🚀 Run Forecast"):
+        with st.spinner("🔮 Running advanced forecasting algorithms..."):
+            st.session_state['forecast_result'] = forecast_series(
+                df,
+                chart_plan,
+                horizon_days=horizon,
+                date_col=date_col,
+                target_col=target_col if target_col else None,
+                method=method.lower(),
+            )
+
+    forecast_result = st.session_state['forecast_result']
+    if forecast_result:
+        st.markdown("**📈 Forecast Results:**")
+        
+        # Display forecast metrics
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            mape = forecast_result.get('mape', 'N/A')
+            if isinstance(mape, (int, float)):
+                mape_display = f"{mape:.2f}%" if mape < 1000 else f"{mape:.2e}"
+            else:
+                mape_display = str(mape)
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{mape_display}</div>
+                <div class="metric-label">MAPE</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        with col2:
+            smape = forecast_result.get('smape', 'N/A')
+            if isinstance(smape, (int, float)):
+                smape_display = f"{smape:.2f}%" if smape < 1000 else f"{smape:.2e}"
+            else:
+                smape_display = str(smape)
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{smape_display}</div>
+                <div class="metric-label">SMAPE</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        with col3:
+            method_used = forecast_result.get('method', 'Unknown')
+            st.markdown(f"""
+            <div class="metric-card">
+                <div class="metric-value">{method_used.upper()}</div>
+                <div class="metric-label">Method Used</div>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        # Display forecast plot
+        st.image(forecast_result['forecast_plot'], caption="**🔮 Time Series Forecast**", use_column_width=True)
+        
+        # Display explanation
+        if forecast_result.get('explanation'):
+            st.markdown(f"""
+            <div style="background: #f8f9fa; padding: 1.5rem; border-radius: 8px; margin: 1rem 0;">
+                <h4>💡 Forecast Analysis</h4>
+                <p>{forecast_result['explanation']}</p>
+            </div>
+            """, unsafe_allow_html=True)
+
+    # 5. Narrative Generation (Gemini or GPT) – on demand, cached
+    st.markdown("""
+    <div class="section-header">
+        📋 Executive Summary Generation
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if 'narrative' not in st.session_state:
+        st.session_state['narrative'] = None
+    if st.button("📝 Generate Executive Summary"):
+        with st.spinner("🧠 AI is crafting a comprehensive executive summary..."):
+            st.session_state['narrative'] = generate_narrative(profile_summary, chart_plan, forecast_result)
+    narrative = st.session_state['narrative']
+    if narrative:
+        st.markdown(f"""
+        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 2rem; border-radius: 10px; margin: 1rem 0;">
+            <h3 style="color: white; margin: 0 0 1rem 0;">📋 Executive Summary</h3>
+            <div style="background: rgba(255,255,255,0.1); padding: 1.5rem; border-radius: 8px; line-height: 1.6;">
+                {narrative}
+            </div>
+        </div>
+        """, unsafe_allow_html=True)
 
     # 6. PDF Generation
-    if st.button("Generate PDF Report"):
-        with st.spinner("Composing PDF..."):
+    st.markdown("""
+    <div class="section-header">
+        📄 PDF Report Generation
+    </div>
+    """, unsafe_allow_html=True)
+    
+    if st.button("📄 Generate Professional PDF Report"):
+        with st.spinner("📋 Composing your professional report..."):
             pdf_bytes = compose_pdf(
                 cover_title="InsightPress - Automated Data-to-Insight PDF",
                 data_profile=profile_summary,
@@ -65,10 +732,20 @@ if uploaded_file:
                 forecast=forecast_result,
                 narrative=narrative
             )
-            st.success("PDF ready! Download below:")
+            st.markdown("""
+            <div class="success-box">
+                🎉 PDF Report Generated Successfully!
+            </div>
+            """, unsafe_allow_html=True)
             st.download_button(
-                label="Download PDF",
+                label="📥 Download PDF Report",
                 data=pdf_bytes,
                 file_name="insightpress_report.pdf",
-                mime="application/pdf"
+                mime="application/pdf",
+                help="Download your comprehensive data analysis report"
             )
+
+# Close main container
+st.markdown("""
+</div>
+""", unsafe_allow_html=True)
