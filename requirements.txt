@@ -9,3 +9,4 @@ jinja2
 pmdarima
 scikit-learn
 python-dotenv
+boto3
