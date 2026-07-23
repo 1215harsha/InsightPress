@@ -429,18 +429,73 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
-# File upload section
+# ── Sidebar ─────────────────────────────────────────────────
+with st.sidebar:
+    st.markdown("""
+    <div style="text-align:center; padding: 1rem 0;">
+        <h2 style="color:#667eea; margin:0;">🚀 InsightPress</h2>
+        <p style="color:#888; font-size:0.85rem; margin:0.3rem 0 1rem;">AI-Powered Data Analytics</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("### 📥 Sample Dataset")
+    st.markdown(
+        "New to InsightPress? Download our **sample e-commerce dataset** "
+        "(1,439 rows × 23 columns, 2 years of sales data) to try all features instantly."
+    )
+
+    sample_path = os.path.join(os.path.dirname(__file__), "sample_data.csv")
+    if os.path.exists(sample_path):
+        with open(sample_path, "rb") as f:
+            sample_bytes = f.read()
+        st.download_button(
+            label="⬇️ Download Sample CSV",
+            data=sample_bytes,
+            file_name="insightpress_sample_data.csv",
+            mime="text/csv",
+            help="Download a ready-to-use sample dataset with sales, revenue, forecasting data and more",
+            use_container_width=True,
+        )
+    else:
+        st.info("sample_data.csv not found in project root.")
+
+    st.markdown("---")
+    st.markdown("### 📌 How to Use")
+    st.markdown("""
+1. **Download** the sample CSV above *(or use your own)*
+2. **Upload** it using the file uploader
+3. **Review** the auto-generated data profile
+4. **Generate** AI-planned charts & narrations
+5. **Forecast** future trends with ML
+6. **Export** a professional PDF report
+7. *(Optional)* Upload to **AWS S3**
+    """)
+
+    st.markdown("---")
+    st.markdown("### ⚙️ Supported Columns")
+    st.markdown("""
+- 📅 **Date columns** → Time series charts & forecasting
+- 🔢 **Numeric columns** → Histograms, scatter, box plots
+- 🏷️ **Categorical columns** → Bar charts, groupings
+    """)
+    st.markdown("---")
+    st.caption("Built with ❤️ using Streamlit + Gemini AI")
+
+# ── File upload section ────────────────────────────────────
 st.markdown("""
 <div class="section-header">
     📁 Upload Your Data
 </div>
 """, unsafe_allow_html=True)
 
+st.info("💡 **Tip:** Don't have a dataset? Download the **sample CSV** from the sidebar to get started instantly.")
+
 uploaded_file = st.file_uploader(
     "Choose a CSV file to analyze", 
     type=["csv"],
     help="Upload your dataset to get started with automated analysis"
 )
+
 
 if uploaded_file:
     df = pd.read_csv(uploaded_file)
