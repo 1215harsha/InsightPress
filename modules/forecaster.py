@@ -10,6 +10,7 @@ try:
 except Exception:  # pragma: no cover
     auto_arima = None
 from sklearn.ensemble import GradientBoostingRegressor
+from modules.forecast_metrics import format_error_rate
 
 def _find_time_series_columns(df: pd.DataFrame, chart_plan=None):
     # 1) Try to get hints from chart_plan
@@ -406,23 +407,28 @@ def forecast_series(
         summary = forecast[['ds', 'yhat', 'yhat_lower', 'yhat_upper']].tail(10).to_dict()
     else:
         summary = forecast[['ds', 'yhat']].tail(10).to_dict()
-    mape_text = "N/A" if pd.isna(mape) else str(round(mape, 3))
-    smape_text = None if 'smape' not in locals() or pd.isna(smape) else round(smape, 3)
+    if likely_cumulative:
+        predictions = pd.DataFrame({'date': forecast_daily.loc[future_mask, 'ds'], 'prediction': cum_future})
+    else:
+        predictions = forecast.loc[forecast['ds'] > data['ds'].max(), ['ds', 'yhat']].rename(
+            columns={'ds': 'date', 'yhat': 'prediction'}
+        )
     explanation = (
-        f"Forecast of {target_col} over {date_col}. In-sample MAPE: {mape_text}. "
-        + (f"SMAPE: {smape_text}. " if smape_text is not None else "")
-        + f"Imputation: {imputation_method}. Method: {(method.upper() if method != 'ml' else 'ML-GBR') if method else 'PROPHET'}. Horizon: {horizon_days} days."
+        f"Forecast of {target_col} over {date_col}. In-sample MAPE: {format_error_rate(mape)}. "
+        f"In-sample SMAPE: {format_error_rate(smape)}. "
+        f"Imputation: {imputation_method}. Method: {(method.upper() if method != 'ml' else 'ML-GBR') if method else 'PROPHET'}. Horizon: {horizon_days} days."
     )
 
     # Standard keys plus backward-compatible ones
     result = {
         'plot': plot_path,
-        'mape': round(mape, 3),
+        'mape': mape,
         'explanation': explanation,
         'summary': summary,
+        'predictions': predictions,
         'date_column': date_col,
         'target_column': target_col,
-        'smape': smape if 'smape' in locals() else float('nan'),
+        'smape': smape,
         'imputation': imputation_method,
         'forecast_plot': plot_path,
         'forecast_summary': summary,

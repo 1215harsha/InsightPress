@@ -1,895 +1,279 @@
-import streamlit as st
-import tempfile
-from modules.profiler import profile_data
-from modules.chart_planner import plan_charts
-from modules.visual_builder import build_charts
-from modules.forecaster import forecast_series
-from modules.narrator import generate_narrative
-from modules.chart_narrator import narrate_chart
-
-from modules.pdf_compositor import compose_pdf
-from modules.aws_utils import upload_to_s3
 from datetime import datetime
-import pandas as pd
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
 import os
-import json
 
-# Custom CSS for modern styling
-st.set_page_config(
-    page_title="InsightPress", 
-    layout="wide",
-    initial_sidebar_state="expanded"
-)
-
-# API Key Validation — supports local .env AND Streamlit Cloud secrets
+import pandas as pd
+import streamlit as st
 from dotenv import load_dotenv
+
+from modules.forecast_metrics import format_error_rate
+
+
+PROJECT_DIR = Path(__file__).resolve().parent
+METHODS = {"Prophet": "prophet", "ARIMA": "arima", "Gradient boosting": "ml"}
+ANALYSIS_KEYS = ("analysis_id", "profile", "plan", "charts", "narrations", "forecast", "summary", "pdf")
+
+
+def clear_analysis():
+    for key in ANALYSIS_KEYS:
+        st.session_state.pop(key, None)
+
+
+def load_dataset(data, name):
+    dataset_id = sha256(data).hexdigest()
+    if st.session_state.get("dataset_id") != dataset_id:
+        clear_analysis()
+        for key in ("forecast_date", "forecast_target", "gemini_for_dataset"):
+            st.session_state.pop(key, None)
+        try:
+            frame = pd.read_csv(BytesIO(data))
+        except (UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as error:
+            st.error(f"Could not read this CSV: {error}")
+            st.stop()
+        if frame.empty:
+            st.error("The CSV must contain at least one data row.")
+            st.stop()
+        st.session_state["dataset_id"] = dataset_id
+        st.session_state["dataframe"] = frame
+    st.session_state["dataset_name"] = name
+    return st.session_state["dataframe"]
+
+
+def get_charts(frame, use_gemini):
+    from modules.chart_planner import plan_charts
+    from modules.profiler import profile_data
+    from modules.visual_builder import build_charts
+
+    if "charts" not in st.session_state:
+        with st.spinner("Preparing charts…"):
+            profile, summary = profile_data(frame)
+            plan = plan_charts(profile, summary, use_ai=use_gemini)
+            st.session_state["profile"] = summary
+            st.session_state["plan"] = plan
+            st.session_state["charts"] = build_charts(frame, plan)
+    return st.session_state["charts"]
+
+
+def show_overview(frame):
+    missing = frame.isna().sum()
+    duplicates = int(frame.duplicated().sum())
+    counts = st.columns(4)
+    counts[0].metric("Rows", f"{len(frame):,}")
+    counts[1].metric("Columns", f"{len(frame.columns):,}")
+    counts[2].metric("Missing cells", f"{missing.sum():,}")
+    counts[3].metric("Duplicate rows", f"{duplicates:,}")
+
+    st.subheader("Data preview")
+    selected = st.multiselect("Columns to show", frame.columns.tolist(), placeholder="All columns")
+    preview = frame[selected] if selected else frame
+    st.dataframe(preview.head(100), width="stretch", hide_index=True)
+    st.caption(f"Showing the first {min(100, len(frame)):,} rows. Click a header to sort the preview.")
+
+    with st.expander("Column details", expanded=bool(missing.sum())):
+        details = pd.DataFrame({
+            "Column": frame.columns,
+            "Type": frame.dtypes.astype(str).to_numpy(),
+            "Missing": missing.to_numpy(),
+            "Missing share": (missing / len(frame)).map("{:.1%}".format).to_numpy(),
+            "Distinct values": frame.nunique().to_numpy(),
+        })
+        st.dataframe(details, width="stretch", hide_index=True)
+
+
+def show_charts(frame, use_gemini):
+    from modules.chart_narrator import narrate_chart
+
+    charts = get_charts(frame, use_gemini)
+    st.subheader("Charts")
+    if not charts:
+        st.info("This dataset has no columns that can be charted automatically.")
+        return
+
+    selected = st.selectbox("Choose a chart", range(len(charts)), format_func=lambda index: charts[index]["title"])
+    explanation, visual = st.columns([1, 2], gap="large")
+    chart = charts[selected]
+    with explanation:
+        st.markdown("**Columns in this chart**")
+        st.write(", ".join(chart["columns"]))
+        narrations = st.session_state.setdefault("narrations", {})
+        if selected not in narrations and st.button("Explain this chart", width="stretch"):
+            with st.spinner("Writing the explanation…"):
+                narrations[selected] = narrate_chart(chart, frame, use_ai=use_gemini)
+            st.session_state.pop("pdf", None)
+        if selected in narrations:
+            st.write(narrations[selected])
+    visual.image(chart["img_path"], width="stretch")
+
+
+def show_forecast(frame):
+    from modules.forecaster import forecast_series
+
+    st.subheader("Forecast")
+    numeric = frame.select_dtypes(include="number").columns.tolist()
+    date_columns = [
+        col for col in frame.columns
+        if col not in numeric or col.lower() in ("date", "datetime", "timestamp")
+    ]
+    if not numeric or not date_columns:
+        st.info("Forecasting requires a date column and a numeric column.")
+        return
+
+    st.caption("Forecast a numeric column by day. If several records share a date, their values are added.")
+    default_date = next((col for col in date_columns if col.lower() == "date"), date_columns[0])
+    default_target = next((col for col in numeric if col.lower() == "revenue"), numeric[0])
+    with st.form("forecast_settings"):
+        left, right = st.columns(2)
+        date_col = left.selectbox("Date column", date_columns, index=date_columns.index(default_date), key="forecast_date")
+        target = right.selectbox("Value to forecast", numeric, index=numeric.index(default_target), key="forecast_target")
+        method = left.selectbox("Method", METHODS)
+        horizon = right.number_input("Days ahead", min_value=7, max_value=365, value=30)
+        run = st.form_submit_button("Run forecast", type="primary")
+
+    if run:
+        for key in ("forecast", "summary", "pdf"):
+            st.session_state.pop(key, None)
+        dates = pd.to_datetime(frame[date_col], errors="coerce", utc=True)
+        valid = dates[frame[target].notna()].dropna().dt.normalize()
+        if valid.nunique() < 2:
+            st.error("Choose columns with numeric values on at least two different dates.")
+        elif (valid.max() - valid.min()).days > 36_525:
+            st.error("The selected dates span more than 100 years. Check that you selected a date column.")
+        else:
+            with st.spinner("Calculating forecast…"):
+                try:
+                    result = forecast_series(frame, horizon_days=horizon, date_col=date_col, target_col=target, method=METHODS[method])
+                except Exception as error:
+                    st.error(f"The forecast could not run: {error}")
+                else:
+                    if result:
+                        st.session_state["forecast"] = result
+                    else:
+                        st.info("There are too few usable values for this forecast.")
+
+    result = st.session_state.get("forecast")
+    if result:
+        st.markdown(f"**{result['target_column']} · {result['method']}**")
+        left, right = st.columns(2)
+        left.metric("In-sample MAPE", format_error_rate(result["mape"]))
+        right.metric("In-sample SMAPE", format_error_rate(result["smape"]))
+        st.caption("These errors describe the fit to historical data. They do not measure future accuracy.")
+        st.image(result["plot"], width="stretch")
+        predictions = result["predictions"]
+        if not predictions.empty:
+            st.download_button("Download forecast CSV", predictions.to_csv(index=False), file_name="insightpress-forecast.csv", mime="text/csv")
+
+
+def show_report(frame, use_gemini):
+    from modules.chart_narrator import narrate_chart
+    from modules.narrator import generate_narrative
+    from modules.pdf_compositor import compose_pdf
+
+    st.subheader("PDF report")
+    forecast = st.session_state.get("forecast")
+    st.write("The report includes the executive summary, dataset profile, and charts. Run a forecast first to include it.")
+    default_title = f"{Path(st.session_state['dataset_name']).stem.replace('_', ' ')} — analysis report"
+    title = st.text_input("Report title", value=default_title, max_chars=120, key=f"title_{st.session_state['dataset_id']}")
+    if st.button("Generate PDF report", type="primary"):
+        st.session_state.pop("pdf", None)
+        with st.spinner("Building the report…"):
+            try:
+                charts = get_charts(frame, use_gemini)
+                narrations = st.session_state.setdefault("narrations", {})
+                for index, chart in enumerate(charts):
+                    if index not in narrations:
+                        narrations[index] = narrate_chart(chart, frame, use_ai=use_gemini)
+                profile = st.session_state["profile"]
+                summary = generate_narrative(profile, charts, forecast, use_ai=use_gemini)
+                pdf_bytes = compose_pdf(
+                    cover_title=title.strip() or default_title,
+                    data_profile=profile,
+                    chart_infos=charts,
+                    chart_narrations=[narrations[index] for index in range(len(charts))],
+                    forecast=forecast,
+                    narrative=summary,
+                    quality_notes=f"Missing cells: {frame.isna().sum().sum():,}. Duplicate rows: {frame.duplicated().sum():,}.",
+                )
+            except Exception as error:
+                st.error(f"Could not generate the PDF: {error}")
+            else:
+                st.session_state["summary"] = summary
+                st.session_state["pdf"] = (title, pdf_bytes)
+    report = st.session_state.get("pdf")
+    if report and report[0] == title:
+        st.download_button("Download PDF", report[1], file_name="insightpress-report.pdf", mime="application/pdf", type="primary")
+        st.markdown("#### Executive summary")
+        st.write(st.session_state["summary"])
+        bucket = os.getenv("INSIGHTPRESS_S3_BUCKET")
+        if bucket and st.button("Save to S3"):
+            from modules.aws_utils import upload_to_s3
+
+            object_name = f"insightpress_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex}.pdf"
+            ok, message = upload_to_s3(report[1], bucket, object_name)
+            (st.success if ok else st.error)(message)
+
+
+st.set_page_config(page_title="InsightPress", layout="wide", initial_sidebar_state="collapsed")
 load_dotenv()
-
-# Prefer Streamlit secrets (cloud), fall back to .env (local)
-if not os.getenv("GOOGLE_API_KEY"):
-    try:
-        google_key = st.secrets.get("GOOGLE_API_KEY", "")
-        if google_key:
-            os.environ["GOOGLE_API_KEY"] = google_key
-    except Exception:
-        pass
-
-if not os.getenv("GOOGLE_API_KEY"):
-    st.warning(
-        "⚠️ **GOOGLE_API_KEY not set** — AI features will use offline fallback mode. "
-        "Add your key to `.env` (local) or Streamlit secrets (cloud) to enable full AI capabilities."
-    )
-
-# Custom CSS with enhanced styling and background
 st.markdown("""
 <style>
-    /* Global background with subtle pattern */
-    .main {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        background-image: 
-            radial-gradient(circle at 20% 80%, rgba(120, 119, 198, 0.3) 0%, transparent 50%),
-            radial-gradient(circle at 80% 20%, rgba(255, 119, 198, 0.3) 0%, transparent 50%),
-            radial-gradient(circle at 40% 40%, rgba(120, 219, 255, 0.2) 0%, transparent 50%);
-        min-height: 100vh;
-        padding: 2rem 0;
-    }
-    
-    /* Statistical background elements */
-    .stats-bg {
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        pointer-events: none;
-        z-index: -1;
-        opacity: 0.1;
-    }
-    
-    .stats-bg::before {
-        content: "📊 📈 🔮 📋 📊 📈 🔮 📋";
-        position: absolute;
-        top: 10%;
-        left: 5%;
-        font-size: 2rem;
-        animation: float 6s ease-in-out infinite;
-    }
-    
-    .stats-bg::after {
-        content: "∑ ∫ π σ μ ∞";
-        position: absolute;
-        top: 60%;
-        right: 10%;
-        font-size: 1.5rem;
-        animation: float 8s ease-in-out infinite reverse;
-    }
-    
-    @keyframes float {
-        0%, 100% { transform: translateY(0px); }
-        50% { transform: translateY(-20px); }
-    }
-    
-    /* Main container with glassmorphism */
-    .main-container {
-        background: rgba(255, 255, 255, 0.95);
-        backdrop-filter: blur(10px);
-        border-radius: 20px;
-        padding: 2rem;
-        margin: 0 auto;
-        max-width: 1400px;
-        box-shadow: 0 20px 40px rgba(0, 0, 0, 0.1);
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        color: #000000 !important;
-    }
-    
-    /* Enhanced header with 3D effect */
-    .main-header {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        padding: 3rem 2rem;
-        border-radius: 20px;
-        margin-bottom: 2rem;
-        color: white;
-        text-align: center;
-        position: relative;
-        overflow: hidden;
-        box-shadow: 0 15px 35px rgba(102, 126, 234, 0.3);
-    }
-    
-    .main-header::before {
-        content: "";
-        position: absolute;
-        top: -50%;
-        left: -50%;
-        width: 200%;
-        height: 200%;
-        background: linear-gradient(45deg, transparent, rgba(255,255,255,0.1), transparent);
-        animation: shine 3s infinite;
-    }
-    
-    @keyframes shine {
-        0% { transform: translateX(-100%) translateY(-100%) rotate(45deg); }
-        100% { transform: translateX(100%) translateY(100%) rotate(45deg); }
-    }
-    
-    .main-header h1 {
-        color: white !important;
-        font-size: 3.5rem;
-        font-weight: 800;
-        margin: 0;
-        text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
-        position: relative;
-        z-index: 1;
-    }
-    
-    .main-header p {
-        color: rgba(255,255,255,0.95);
-        font-size: 1.3rem;
-        margin: 1rem 0 0 0;
-        font-weight: 300;
-        position: relative;
-        z-index: 1;
-    }
-    
-    /* Enhanced card styling with glassmorphism */
-    .stCard {
-        background: rgba(255, 255, 255, 0.9);
-        backdrop-filter: blur(10px);
-        border-radius: 15px;
-        padding: 2rem;
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1);
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        margin-bottom: 1.5rem;
-        transition: all 0.3s ease;
-        color: #000000 !important;
-    }
-    
-    .stCard:hover {
-        transform: translateY(-5px);
-        box-shadow: 0 15px 40px rgba(0, 0, 0, 0.15);
-    }
-    
-    /* Ensure all text in white containers is black */
-    .stCard h1, .stCard h2, .stCard h3, .stCard h4, .stCard h5, .stCard h6,
-    .stCard p, .stCard span, .stCard div {
-        color: #000000 !important;
-    }
-    
-    /* Enhanced button styling */
-    .stButton > button {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        border: none;
-        border-radius: 12px;
-        padding: 0.8rem 2rem;
-        font-weight: 700;
-        font-size: 1.1rem;
-        transition: all 0.3s ease;
-        box-shadow: 0 4px 15px rgba(102, 126, 234, 0.3);
-        position: relative;
-        overflow: hidden;
-    }
-    
-    .stButton > button::before {
-        content: "";
-        position: absolute;
-        top: 0;
-        left: -100%;
-        width: 100%;
-        height: 100%;
-        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
-        transition: left 0.5s;
-    }
-    
-    .stButton > button:hover::before {
-        left: 100%;
-    }
-    
-    .stButton > button:hover {
-        transform: translateY(-3px) scale(1.05);
-        box-shadow: 0 8px 25px rgba(102, 126, 234, 0.4);
-    }
-    
-    /* Enhanced success message */
-    .success-box {
-        background: linear-gradient(135deg, #56ab2f 0%, #a8e6cf 100%);
-        color: white;
-        padding: 1.5rem;
-        border-radius: 15px;
-        margin: 1.5rem 0;
-        text-align: center;
-        font-weight: 700;
-        font-size: 1.1rem;
-        box-shadow: 0 8px 25px rgba(86, 171, 47, 0.3);
-        animation: pulse 2s infinite;
-    }
-    
-    @keyframes pulse {
-        0%, 100% { transform: scale(1); }
-        50% { transform: scale(1.02); }
-    }
-    
-    /* Enhanced section headers */
-    .section-header {
-        background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
-        color: white;
-        padding: 1.5rem 2rem;
-        border-radius: 15px;
-        margin: 2.5rem 0 1.5rem 0;
-        font-weight: 700;
-        font-size: 1.4rem;
-        box-shadow: 0 8px 25px rgba(240, 147, 251, 0.3);
-        position: relative;
-        overflow: hidden;
-    }
-    
-    .section-header::before {
-        content: "";
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.1), transparent);
-        animation: slide 2s infinite;
-    }
-    
-    @keyframes slide {
-        0% { transform: translateX(-100%); }
-        100% { transform: translateX(100%); }
-    }
-    
-    /* Enhanced forecast section */
-    .forecast-section {
-        background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-        color: white;
-        padding: 2rem;
-        border-radius: 20px;
-        margin: 1.5rem 0;
-        box-shadow: 0 15px 35px rgba(102, 126, 234, 0.3);
-        position: relative;
-        overflow: hidden;
-    }
-    
-    .forecast-section::before {
-        content: "🔮";
-        position: absolute;
-        top: -10px;
-        right: -10px;
-        font-size: 4rem;
-        opacity: 0.1;
-        animation: rotate 10s linear infinite;
-    }
-    
-    @keyframes rotate {
-        from { transform: rotate(0deg); }
-        to { transform: rotate(360deg); }
-    }
-    
-    /* Enhanced metric cards */
-    .metric-card {
-        background: rgba(255, 255, 255, 0.95);
-        backdrop-filter: blur(10px);
-        border-radius: 15px;
-        padding: 1.5rem;
-        text-align: center;
-        box-shadow: 0 8px 25px rgba(0,0,0,0.1);
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        transition: all 0.3s ease;
-        position: relative;
-        overflow: hidden;
-        color: #000000 !important;
-    }
-    
-    .metric-card::before {
-        content: "";
-        position: absolute;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 4px;
-        background: linear-gradient(90deg, #667eea, #764ba2, #f093fb);
-    }
-    
-    .metric-card:hover {
-        transform: translateY(-5px);
-        box-shadow: 0 15px 35px rgba(0,0,0,0.15);
-    }
-    
-    .metric-value {
-        font-size: 2rem;
-        font-weight: 800;
-        background: linear-gradient(135deg, #667eea, #764ba2);
-        -webkit-background-clip: text;
-        -webkit-text-fill-color: transparent;
-        background-clip: text;
-    }
-    
-    .metric-label {
-        font-size: 1rem;
-        color: #666;
-        margin-top: 0.8rem;
-        font-weight: 600;
-    }
-    
-    /* Enhanced file uploader */
-    .stFileUploader > div > div {
-        border: 3px dashed #667eea;
-        border-radius: 15px;
-        background: rgba(102, 126, 234, 0.05);
-        padding: 2rem;
-        transition: all 0.3s ease;
-        color: #000000 !important;
-    }
-    
-    .stFileUploader > div > div:hover {
-        border-color: #764ba2;
-        background: rgba(102, 126, 234, 0.1);
-        transform: scale(1.02);
-    }
-    
-    /* Enhanced progress indicators */
-    .stProgress > div > div > div {
-        background: linear-gradient(90deg, #667eea 0%, #764ba2 100%);
-        border-radius: 10px;
-    }
-    
-    /* Enhanced sidebar */
-    .css-1d391kg {
-        background: linear-gradient(180deg, rgba(248, 249, 250, 0.9) 0%, rgba(233, 236, 239, 0.9) 100%);
-        backdrop-filter: blur(10px);
-        color: #000000 !important;
-    }
-    
-    /* Chart container styling */
-    .chart-container {
-        background: rgba(255, 255, 255, 0.9);
-        backdrop-filter: blur(10px);
-        border-radius: 15px;
-        padding: 1.5rem;
-        margin: 1rem 0;
-        box-shadow: 0 8px 25px rgba(0, 0, 0, 0.1);
-        border: 1px solid rgba(255, 255, 255, 0.2);
-        color: #000000 !important;
-    }
-    
-    /* Floating elements */
-    .floating-element {
-        position: fixed;
-        font-size: 2rem;
-        opacity: 0.1;
-        animation: float 6s ease-in-out infinite;
-        pointer-events: none;
-        z-index: -1;
-    }
-    
-    .floating-element:nth-child(1) { top: 10%; left: 5%; animation-delay: 0s; }
-    .floating-element:nth-child(2) { top: 20%; right: 10%; animation-delay: 1s; }
-    .floating-element:nth-child(3) { top: 60%; left: 15%; animation-delay: 2s; }
-    .floating-element:nth-child(4) { top: 80%; right: 5%; animation-delay: 3s; }
-    
-    /* Global text color rules for white containers */
-    div[data-testid="stExpander"] {
-        color: #000000 !important;
-    }
-    
-    div[data-testid="stExpander"] h1, div[data-testid="stExpander"] h2, 
-    div[data-testid="stExpander"] h3, div[data-testid="stExpander"] h4,
-    div[data-testid="stExpander"] p, div[data-testid="stExpander"] span {
-        color: #000000 !important;
-    }
-    
-    /* Ensure all Streamlit elements in white containers have black text */
-    .stMarkdown, .stText, .stJson, .stDataFrame {
-        color: #000000 !important;
-    }
-    
-    /* Override any white text in white containers */
-    .main-container * {
-        color: #000000 !important;
-    }
-    
-    /* Exception for colored headers and buttons */
-    .main-header *, .section-header *, .forecast-section *, 
-    .stButton > button, .success-box * {
-        color: inherit !important;
-    }
+.block-container { max-width: 1140px; padding-top: 3rem; }
+.insight-header { border-bottom: 1px solid #dae4dd; padding-bottom: 1.25rem; margin-bottom: 1.5rem; }
+.insight-header h1 { color: #142c25; font-size: clamp(2.35rem, 5vw, 3.55rem); line-height: 1.1; letter-spacing: -.05em; margin: 0 0 .5rem; padding: 0; }
+.insight-header p { color: #4b655a; font-size: 1.02rem; margin: 0; }
+[data-testid="stMetric"] { background: #fff; border: 1px solid #dce6df; border-radius: .65rem; padding: .78rem 1rem; min-width: 0; }
+[data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
 </style>
+<header class="insight-header">
+    <h1>InsightPress</h1>
+    <p>Explore a CSV, forecast trends, and turn your findings into a PDF.</p>
+</header>
 """, unsafe_allow_html=True)
 
-# Background elements and main container
-st.markdown("""
-<div class="stats-bg"></div>
-<div class="floating-element">📊</div>
-<div class="floating-element">📈</div>
-<div class="floating-element">🔮</div>
-<div class="floating-element">📋</div>
-""", unsafe_allow_html=True)
-
-# Main container wrapper
-st.markdown("""
-<div class="main-container">
-""", unsafe_allow_html=True)
-
-# Enhanced header with animations
-st.markdown("""
-<div class="main-header">
-    <h1>🚀 InsightPress</h1>
-    <p>Transform Your Data into Beautiful Insights with AI-Powered Analysis & Forecasting</p>
-    <div style="margin-top: 1rem; font-size: 0.9rem; opacity: 0.8;">
-        ✨ Advanced Analytics • 🤖 AI-Powered • 📊 Interactive Visualizations • 🔮 Predictive Forecasting
-    </div>
-</div>
-""", unsafe_allow_html=True)
-
-# ── Sidebar ─────────────────────────────────────────────────
-with st.sidebar:
-    st.markdown("""
-    <div style="text-align:center; padding: 1rem 0;">
-        <h2 style="color:#667eea; margin:0;">🚀 InsightPress</h2>
-        <p style="color:#888; font-size:0.85rem; margin:0.3rem 0 1rem;">AI-Powered Data Analytics</p>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("### 📥 Sample Dataset")
-    st.markdown(
-        "New to InsightPress? Download our **sample e-commerce dataset** "
-        "(1,439 rows × 23 columns, 2 years of sales data) to try all features instantly."
-    )
-
-    sample_path = os.path.join(os.path.dirname(__file__), "sample_data.csv")
-    if os.path.exists(sample_path):
-        with open(sample_path, "rb") as f:
-            sample_bytes = f.read()
-        st.download_button(
-            label="⬇️ Download Sample CSV",
-            data=sample_bytes,
-            file_name="insightpress_sample_data.csv",
-            mime="text/csv",
-            help="Download a ready-to-use sample dataset with sales, revenue, forecasting data and more",
-            use_container_width=True,
-        )
-    else:
-        st.info("sample_data.csv not found in project root.")
-
-    st.markdown("---")
-    st.markdown("### 📌 How to Use")
-    st.markdown("""
-1. **Download** the sample CSV above *(or use your own)*
-2. **Upload** it using the file uploader
-3. **Review** the auto-generated data profile
-4. **Generate** AI-planned charts & narrations
-5. **Forecast** future trends with ML
-6. **Export** a professional PDF report
-7. *(Optional)* Upload to **AWS S3**
-    """)
-
-    st.markdown("---")
-    st.markdown("### ⚙️ Supported Columns")
-    st.markdown("""
-- 📅 **Date columns** → Time series charts & forecasting
-- 🔢 **Numeric columns** → Histograms, scatter, box plots
-- 🏷️ **Categorical columns** → Bar charts, groupings
-    """)
-    st.markdown("---")
-    st.markdown("### 🔑 Gemini API Key")
-    st.markdown("""
-Free tier gives **50 requests/day**. If you hit the limit the app switches to offline mode automatically.
-
-Get a free key → [ai.google.dev](https://ai.google.dev)
-
-Add it to your `.env` file:
-```
-GOOGLE_API_KEY=your_key_here
-```
-    """)
-    st.markdown("---")
-    st.caption("Built with ❤️ using Streamlit + Gemini AI")
-
-# ── File upload section ────────────────────────────────────
-st.markdown("""
-<div class="section-header">
-    📁 Upload Your Data
-</div>
-""", unsafe_allow_html=True)
-
-st.info("💡 **Tip:** Don't have a dataset? Download the **sample CSV** from the sidebar to get started instantly.")
-
-uploaded_file = st.file_uploader(
-    "Choose a CSV file to analyze", 
-    type=["csv"],
-    help="Upload your dataset to get started with automated analysis"
-)
-
-
-if uploaded_file:
-    df = pd.read_csv(uploaded_file)
-    st.markdown("""
-    <div class="success-box">
-        ✅ CSV uploaded successfully! Starting automated analysis...
-    </div>
-    """, unsafe_allow_html=True)
-
-    # 1. Data Profiling
-    st.markdown("""
-    <div class="section-header">
-        📊 Data Profiling & Analysis
-    </div>
-    """, unsafe_allow_html=True)
-    
-    with st.spinner("🔍 Analyzing your data structure and patterns..."):
-        try:
-            profile_json, profile_summary = profile_data(df)
-        except Exception as e:
-            st.error(f"Error during data profiling: {e}")
+with st.container(border=True):
+    source_col, file_col = st.columns([1, 2], gap="large")
+    source = source_col.radio("Data source", ("Upload CSV", "Sample dataset"))
+    if source == "Upload CSV":
+        with file_col:
+            uploaded = st.file_uploader("Choose a CSV file", type=["csv"])
+        if uploaded is None:
             st.stop()
-        
-        # Display key metrics in cards
-        col1, col2, col3, col4 = st.columns(4)
-        
-        with col1:
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{len(df)}</div>
-                <div class="metric-label">Total Rows</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col2:
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{len(df.columns)}</div>
-                <div class="metric-label">Columns</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col3:
-            numeric_cols = len(df.select_dtypes(include='number').columns)
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{numeric_cols}</div>
-                <div class="metric-label">Numeric Columns</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col4:
-            missing_pct = round((df.isnull().sum().sum() / (len(df) * len(df.columns))) * 100, 1)
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{missing_pct}%</div>
-                <div class="metric-label">Missing Data</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        # Show detailed profile in expander
-        with st.expander("📋 Detailed Data Profile", expanded=False):
-            st.json(profile_summary)
+        frame = load_dataset(uploaded.getvalue(), uploaded.name)
+    else:
+        sample = (PROJECT_DIR / "sample_data.csv").read_bytes()
+        file_col.markdown("**Sample retail sales**")
+        file_col.caption("1,439 rows · 23 columns · daily sales, revenue and customer metrics")
+        file_col.download_button("Download sample CSV", sample, file_name="insightpress-sample.csv", mime="text/csv")
+        frame = load_dataset(sample, "sample_retail_sales.csv")
 
-    # 2. Chart Planning (via Gemini prompt)
-    st.markdown("""
-    <div class="section-header">
-        📈 Chart Planning & Visualization
-    </div>
-    """, unsafe_allow_html=True)
-    
-    with st.spinner("🎯 Selecting the most insightful charts for your data..."):
+    gemini_available = bool(os.getenv("GOOGLE_API_KEY"))
+    if not gemini_available:
         try:
-            chart_plan = plan_charts(profile_json)
-            if chart_plan:
-                st.success(f"✅ {len(chart_plan)} charts planned successfully.")
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
-                st.warning(
-                    "⚠️ **Gemini API Quota Exhausted** — Running in offline mode with rule-based chart planning. "
-                    "AI narrations will also use statistical summaries instead. "
-                    "To restore AI features: get a new API key at [ai.google.dev](https://ai.google.dev) and update your `.env` file."
-                )
-                from modules.chart_planner import _rule_based_plan
-                chart_plan = _rule_based_plan(profile_json)
-            else:
-                st.error(f"Error planning charts: {e}")
-                chart_plan = []
-        
-        # Display chart recommendations
-        st.markdown("**🎨 AI-Recommended Visualizations:**")
-        for i, chart in enumerate(chart_plan, 1):
-            chart_type = chart.get('type', 'Unknown')
-            columns = chart.get('columns', [])
-            rationale = chart.get('rationale', 'No rationale provided')
-            
-            st.markdown(f"""
-            <div style="background: white; padding: 1rem; border-radius: 8px; border-left: 4px solid #667eea; margin: 0.5rem 0;">
-                <strong>Chart {i}: {chart_type}</strong><br>
-                <small>📊 Columns: {', '.join(columns) if columns else 'Auto-selected'}</small><br>
-                <small>💡 Why: {rationale}</small>
-            </div>
-            """, unsafe_allow_html=True)
+            gemini_available = bool(st.secrets.get("GOOGLE_API_KEY"))
+        except (FileNotFoundError, KeyError):
+            pass
+    use_gemini = gemini_available and st.checkbox(
+        "Use Gemini on this dataset",
+        key="gemini_for_dataset",
+        help="Sends a dataset profile and small samples to Google Gemini for chart suggestions and explanations.",
+    )
+    analysis_id = (st.session_state["dataset_id"], use_gemini)
+    if st.session_state.get("analysis_id") != analysis_id:
+        clear_analysis()
+        st.session_state["analysis_id"] = analysis_id
+    st.caption(f"Loaded {st.session_state['dataset_name']}")
 
-    with st.spinner("🎨 Generating beautiful visualizations..."):
-        try:
-            chart_infos = build_charts(df, chart_plan)
-        except Exception as e:
-            st.error(f"Error building visualizations: {e}")
-            chart_infos = []
-        
-        # Display charts in a grid with enhanced styling
-        st.markdown("**📊 Generated Visualizations:**")
-        for i, chart in enumerate(chart_infos):
-            # Chart header
-            st.markdown(f"""
-            <div style="display: flex; align-items: center; margin-bottom: 1rem;">
-                <h3 style="margin: 0; color: #667eea;">📈 {chart['title']}</h3>
-                <div style="margin-left: auto; background: linear-gradient(135deg, #667eea, #764ba2); color: white; padding: 0.5rem 1rem; border-radius: 20px; font-size: 0.8rem; font-weight: 600;">
-                    Chart {i+1}
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-            
-            # Chart content in columns
-            col1, col2 = st.columns([2, 1])
-            with col1:
-                st.markdown("""
-                <div class="chart-container">
-                """, unsafe_allow_html=True)
-                st.image(chart["img_path"], use_column_width=True)
-                st.markdown("</div>", unsafe_allow_html=True)
-            with col2:
-                st.markdown(f"""
-                <div style="background: linear-gradient(135deg, #f8f9fa, #e9ecef); padding: 1.5rem; border-radius: 10px; border-left: 4px solid #667eea; height: fit-content;">
-                    <h4 style="margin: 0 0 1rem 0; color: #667eea;">📊 Chart Details</h4>
-                    <p style="margin: 0.5rem 0;"><strong>Type:</strong> {chart.get('type', 'Unknown')}</p>
-                    <p style="margin: 0.5rem 0;"><strong>Columns:</strong> {', '.join(chart.get('columns', []))}</p>
-                    <p style="margin: 0.5rem 0;"><strong>Status:</strong> ✅ Generated</p>
-                </div>
-                """, unsafe_allow_html=True)
+section = st.segmented_control(
+    "Workspace", ["Overview", "Charts", "Forecast", "Report"], default="Overview", label_visibility="collapsed",
+) or "Overview"
 
-    # 4. Generate narrations for each chart (on demand, cached in session)
-    st.markdown("""
-    <div class="section-header">
-        📝 AI-Generated Chart Explanations
-    </div>
-    """, unsafe_allow_html=True)
-    
-    if 'chart_narrations' not in st.session_state:
-        st.session_state['chart_narrations'] = None
-    if 'plan_hash' not in st.session_state:
-        st.session_state['plan_hash'] = None
-
-    current_plan_hash = json.dumps([
-        {"type": c.get('type'), "columns": c.get('columns'), "rationale": c.get('rationale')}
-        for c in chart_plan
-    ], sort_keys=True)
-
-    if st.button("🤖 Generate AI Explanations") or (st.session_state['chart_narrations'] is None and st.session_state['plan_hash'] != current_plan_hash):
-        with st.spinner("🧠 AI is analyzing your charts and generating insights..."):
-            narrs = []
-            for chart in chart_infos:
-                try:
-                    narrs.append(narrate_chart(chart, df))
-                except Exception as e:
-                    narrs.append(f"Could not generate narration: {e}")
-            st.session_state['chart_narrations'] = narrs
-            st.session_state['plan_hash'] = current_plan_hash
-
-    chart_narrations = st.session_state['chart_narrations'] or []
-    for i, (chart, narration) in enumerate(zip(chart_infos, chart_narrations)):
-        st.markdown(f"""
-        <div style="background: white; padding: 1.5rem; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin: 1rem 0; border-left: 4px solid #f093fb;">
-            <h4>📊 {chart['title']}</h4>
-            <p style="color: #666; line-height: 1.6;">{narration}</p>
-        </div>
-        """, unsafe_allow_html=True)
-
-    # 4. Time-Series Forecasting with user controls
-    st.markdown("""
-    <div class="forecast-section">
-        <h2 style="color: white; margin: 0 0 1rem 0;">🔮 Time Series Forecasting</h2>
-        <p style="color: rgba(255,255,255,0.9); margin: 0;">Choose your forecasting method and parameters, or let AI auto-detect the best settings.</p>
-    </div>
-    """, unsafe_allow_html=True)
-    
-    if 'forecast_result' not in st.session_state:
-        st.session_state['forecast_result'] = None
-
-    with st.expander("⚙️ Forecast Settings", expanded=False):
-        col1, col2 = st.columns(2)
-        with col1:
-            date_col = st.selectbox(
-                "📅 Date Column", 
-                options=[c for c in df.columns if c in df.columns], 
-                index=(list(df.columns).index('date') if 'date' in df.columns else 0),
-                help="Select the column containing date/time information"
-            )
-            numeric_cols = list(df.select_dtypes(include='number').columns)
-            target_col = st.selectbox(
-                "📊 Target Column", 
-                options=numeric_cols if numeric_cols else [''], 
-                index=(numeric_cols.index('cases') if 'cases' in numeric_cols else 0 if numeric_cols else 0),
-                help="Select the numeric column you want to forecast"
-            )
-        with col2:
-            method = st.selectbox(
-                "🤖 Forecasting Method", 
-                options=["Prophet", "ARIMA", "ML"], 
-                index=0,
-                help="Prophet: Best for seasonal data | ARIMA: Traditional time series | ML: Machine learning approach"
-            )
-            horizon = st.slider(
-                "📈 Forecast Horizon (days)", 
-                min_value=14, 
-                max_value=365, 
-                value=90, 
-                step=7,
-                help="How many days into the future to forecast"
-            )
-
-    if st.button("🚀 Run Forecast"):
-        with st.spinner("🔮 Running advanced forecasting algorithms..."):
-            try:
-                st.session_state['forecast_result'] = forecast_series(
-                    df,
-                    chart_plan,
-                    horizon_days=horizon,
-                    date_col=date_col,
-                    target_col=target_col if target_col else None,
-                    method=method.lower(),
-                )
-            except Exception as e:
-                st.error(f"Forecasting error: {e}")
-                st.session_state['forecast_result'] = None
-
-    forecast_result = st.session_state['forecast_result']
-    if forecast_result:
-        st.markdown("**📈 Forecast Results:**")
-        
-        # Display forecast metrics
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            mape = forecast_result.get('mape', 'N/A')
-            if isinstance(mape, (int, float)):
-                mape_display = f"{mape:.2f}%" if mape < 1000 else f"{mape:.2e}"
-            else:
-                mape_display = str(mape)
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{mape_display}</div>
-                <div class="metric-label">MAPE</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col2:
-            smape = forecast_result.get('smape', 'N/A')
-            if isinstance(smape, (int, float)):
-                smape_display = f"{smape:.2f}%" if smape < 1000 else f"{smape:.2e}"
-            else:
-                smape_display = str(smape)
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{smape_display}</div>
-                <div class="metric-label">SMAPE</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        with col3:
-            method_used = forecast_result.get('method', 'Unknown')
-            st.markdown(f"""
-            <div class="metric-card">
-                <div class="metric-value">{method_used.upper()}</div>
-                <div class="metric-label">Method Used</div>
-            </div>
-            """, unsafe_allow_html=True)
-        
-        # Display forecast plot
-        st.image(forecast_result['forecast_plot'], caption="**🔮 Time Series Forecast**", use_column_width=True)
-        
-        # Display explanation
-        if forecast_result.get('explanation'):
-            st.markdown(f"""
-            <div style="background: #f8f9fa; padding: 1.5rem; border-radius: 8px; margin: 1rem 0;">
-                <h4>💡 Forecast Analysis</h4>
-                <p>{forecast_result['explanation']}</p>
-            </div>
-            """, unsafe_allow_html=True)
-
-    # 5. Narrative Generation (Gemini or GPT) – on demand, cached
-    st.markdown("""
-    <div class="section-header">
-        📋 Executive Summary Generation
-    </div>
-    """, unsafe_allow_html=True)
-    
-    if 'narrative' not in st.session_state:
-        st.session_state['narrative'] = None
-    if st.button("📝 Generate Executive Summary"):
-        with st.spinner("🧠 AI is crafting a comprehensive executive summary..."):
-            try:
-                st.session_state['narrative'] = generate_narrative(profile_summary, chart_plan, forecast_result)
-            except Exception as e:
-                st.error(f"Error generating narrative: {e}")
-                st.session_state['narrative'] = None
-    narrative = st.session_state['narrative']
-    if narrative:
-        st.markdown(f"""
-        <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 2rem; border-radius: 10px; margin: 1rem 0;">
-            <h3 style="color: white; margin: 0 0 1rem 0;">📋 Executive Summary</h3>
-            <div style="background: rgba(255,255,255,0.1); padding: 1.5rem; border-radius: 8px; line-height: 1.6;">
-                {narrative}
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    # 6. PDF Generation
-    st.markdown("""
-    <div class="section-header">
-        📄 PDF Report Generation
-    </div>
-    """, unsafe_allow_html=True)
-    
-    if st.button("📄 Generate Professional PDF Report"):
-        with st.spinner("📋 Composing your professional report..."):
-            try:
-                pdf_bytes = compose_pdf(
-                    cover_title="InsightPress - Automated Data-to-Insight PDF",
-                    data_profile=profile_summary,
-                    chart_infos=chart_infos,
-                    chart_narrations=chart_narrations,
-                    forecast=forecast_result,
-                    narrative=narrative
-                )
-                st.markdown("""
-                <div class="success-box">
-                    🎉 PDF Report Generated Successfully!
-                </div>
-                """, unsafe_allow_html=True)
-                
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.download_button(
-                        label="📥 Download PDF Report",
-                        data=pdf_bytes,
-                        file_name="insightpress_report.pdf",
-                        mime="application/pdf",
-                        help="Download your comprehensive data analysis report"
-                    )
-                
-                with col2:
-                    st.markdown("### ☁️ AWS S3 Upload (Free Tier)")
-                    bucket_name = st.text_input("Enter S3 Bucket Name")
-                    if st.button("☁️ Upload to S3"):
-                        if not bucket_name:
-                            st.warning("Please enter a bucket name.")
-                        else:
-                            with st.spinner("Uploading to AWS S3..."):
-                                obj_name = f"insightpress_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
-                                success, msg = upload_to_s3(pdf_bytes, bucket_name, obj_name)
-                                if success:
-                                    st.success(msg)
-                                else:
-                                    st.error(msg)
-            except Exception as e:
-                st.error(f"Error generating or uploading PDF: {e}")
-
-# Close main container
-st.markdown("""
-</div>
-""", unsafe_allow_html=True)
+if section == "Overview":
+    show_overview(frame)
+elif section == "Charts":
+    show_charts(frame, use_gemini)
+elif section == "Forecast":
+    show_forecast(frame)
+else:
+    show_report(frame, use_gemini)

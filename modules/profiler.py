@@ -1,5 +1,9 @@
-import pandas as pd
-from ydata_profiling import ProfileReport
+import sys
+
+if sys.version_info >= (3, 14):
+    from data_profiling import ProfileReport
+else:
+    from ydata_profiling import ProfileReport
 
 def profile_data(df):
     profile = ProfileReport(df, minimal=True, explorative=True)

@@ -61,17 +61,17 @@ End your analysis by exporting a beautifully formatted, professional **PDF Repor
 | --- | --- |
 | **Frontend** | Streamlit, Custom CSS (Glassmorphism) |
 | **Data Processing** | Pandas, NumPy |
-| **Visualization** | Matplotlib, Seaborn |
+| **Visualization** | Matplotlib |
 | **AI/ML Engine** | Prophet, ARIMA, Scikit-Learn |
-| **Generative AI** | LLM API Integration (Gemini/OpenAI) |
-| **Export** | ReportLab / FPDF (PDF Compositor) |
+| **Generative AI** | Google Gemini |
+| **Export** | fpdf2 |
 
 ---
 
 ## 🚀 Getting Started
 
 ### Prerequisites
-Make sure you have Python 3.8+ installed.
+Use Python 3.11–3.14 and create a fresh virtual environment on your machine.
 
 ### Installation
 
@@ -81,23 +81,31 @@ git clone https://github.com/1215harsha/InsightPress.git
 cd InsightPress
 ```
 
-2. **Create a virtual environment (Optional but recommended):**
-```bash
-python -m venv venv
-source venv/bin/activate  # On Windows use `venv\Scripts\activate`
+2. **Create and activate a virtual environment on Windows (PowerShell):**
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
+
+On macOS or Linux, run `python3 -m venv .venv` and `source .venv/bin/activate`.
 
 3. **Install dependencies:**
 ```bash
 pip install -r requirements.txt
 ```
 
-4. **Set up Environment Variables:**
-Create a `.env` file in the root directory and add your API keys:
+4. **Enable Gemini (optional):**
+Create a `.env` file in the project root and add your Gemini API key:
 ```env
 # Example .env file
-AI_API_KEY=your_api_key_here
+GOOGLE_API_KEY=your_key_here
 ```
+
+Without a key, InsightPress generates reports locally using rule-based charts and statistical summaries.
+Gemini defaults to `gemini-3.5-flash-lite`. Set `GEMINI_MODEL` to override it.
+Gemini is opt-in for each dataset. Enabling it sends profile information and small samples for chart explanations.
+
+For Streamlit Community Cloud, use `app.py` as the entry point. Enter `GOOGLE_API_KEY` in the app's Secrets settings if you want to make Gemini available. S3 uploads require `INSIGHTPRESS_S3_BUCKET` and AWS credentials for that bucket.
 
 ### Running the Application
 
@@ -111,12 +119,11 @@ Visit `http://localhost:8501` in your browser to experience InsightPress!
 
 ## 💡 How to Use
 
-1. **Upload Data:** Drag and drop your `.csv` file into the upload zone.
-2. **Review Profile:** InsightPress automatically profiles your dataset.
-3. **Generate Charts:** AI will plan and generate the most relevant charts for your data.
-4. **Get Explanations:** Click "Generate AI Explanations" to get detailed narratives for each chart.
-5. **Forecast (Optional):** Select a Date column and a Target column to run predictive forecasting.
-6. **Export:** Click "Generate Professional PDF Report" to download your comprehensive analysis.
+1. Upload a CSV or choose the bundled sample dataset.
+2. In **Overview**, inspect the rows, column types, missing values, and duplicate rows.
+3. In **Charts**, select a visualization and request an explanation if you need one.
+4. In **Forecast**, select a date, value, model, and horizon. Download the forecast values as a CSV.
+5. In **Report**, enter a title, generate the report, then download the PDF. A completed forecast is included automatically.
 
 ---
 

@@ -1,7 +1,10 @@
 import os
 import time
 import random
+import logging
 from dotenv import load_dotenv
+from modules.forecast_metrics import format_error_rate
+from modules.gemini_config import gemini_model
 
 load_dotenv()
 
@@ -20,26 +23,30 @@ def _call_with_retry(fn, max_retries=3, base_delay=5):
 
 
 def _fallback_narrative(profile_summary, chart_plan, forecast_result):
-    rows = profile_summary.get("num_rows", "N/A")
-    cols = profile_summary.get("num_cols", "N/A")
-    columns = ", ".join(profile_summary.get("columns", [])[:8])
-    charts = len(chart_plan) if chart_plan else 0
+    rows = profile_summary.get("num_rows", 0)
+    cols = profile_summary.get("num_cols", 0)
+    missing = profile_summary.get("missing", {})
+    total_missing = sum(missing.values())
+    quality = f"{total_missing:,} cells are missing."
+    if total_missing:
+        column = max(missing, key=missing.get)
+        quality += f" {column} has the most missing values ({missing[column]:,})."
     forecast_note = ""
     if forecast_result:
-        mape = forecast_result.get("mape", "N/A")
+        mape = format_error_rate(forecast_result.get("mape"))
         method = forecast_result.get("method", "ML")
-        forecast_note = f" A {method} forecast was generated with MAPE: {mape}."
+        target = forecast_result.get("target_column", "the selected metric")
+        forecast_note = f" The {method} forecast covers {target}. Its in-sample MAPE is {mape}."
 
     return (
-        f"This dataset contains {rows} records across {cols} columns including: {columns}. "
-        f"{charts} visualizations were generated to highlight key trends, distributions, and correlations in the data."
-        f"{forecast_note} "
-        f"Review the charts below for detailed insights. Consider investigating columns with high missing rates or outliers for data quality improvements."
+        f"The dataset contains {rows:,} rows and {cols:,} columns. {quality} "
+        f"The report includes {len(chart_plan or [])} charts."
+        f"{forecast_note}"
     )
 
 
-def generate_narrative(profile_summary, chart_plan, forecast_result):
-    api_key = os.getenv("GOOGLE_API_KEY")
+def generate_narrative(profile_summary, chart_plan, forecast_result, *, use_ai=True):
+    api_key = os.getenv("GOOGLE_API_KEY") if use_ai else None
     if api_key:
         try:
             from google import genai
@@ -50,20 +57,20 @@ def generate_narrative(profile_summary, chart_plan, forecast_result):
 You are a data analyst. Write a concise executive-level narrative based on these:
 - Data summary: {profile_summary}
 - Recommended charts: {chart_plan}
-- Forecast result: {forecast_result}
+- Forecast result: {forecast_result.get('explanation') if forecast_result else 'No forecast'}
 Focus on key findings, outliers, correlations, data quality issues, and the forecast. Use clear, non-technical language.
 """
                 response = client.models.generate_content(
-                    model="gemini-2.0-flash",
+                    model=gemini_model(),
                     contents=prompt
                 )
                 return response.text.strip()
 
-            return _call_with_retry(_ai_call)
+            narrative = _call_with_retry(_ai_call)
+            if narrative:
+                return narrative
 
         except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
-                return _fallback_narrative(profile_summary, chart_plan, forecast_result)
-            raise
+            logging.getLogger(__name__).warning("Gemini summary unavailable (%s). Using a statistical summary.", type(e).__name__)
 
     return _fallback_narrative(profile_summary, chart_plan, forecast_result)
