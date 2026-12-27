@@ -1,7 +1,10 @@
 import os
 import time
 import random
+import logging
 from dotenv import load_dotenv
+from modules.forecast_metrics import format_error_rate
+from modules.gemini_config import gemini_model
 
 load_dotenv()
 
@@ -26,9 +29,9 @@ def _fallback_narrative(profile_summary, chart_plan, forecast_result):
     charts = len(chart_plan) if chart_plan else 0
     forecast_note = ""
     if forecast_result:
-        mape = forecast_result.get("mape", "N/A")
+        mape = format_error_rate(forecast_result.get("mape"))
         method = forecast_result.get("method", "ML")
-        forecast_note = f" A {method} forecast was generated with MAPE: {mape}."
+        forecast_note = f" A {method} forecast was generated with in-sample MAPE of {mape}."
 
     return (
         f"This dataset contains {rows} records across {cols} columns including: {columns}. "
@@ -54,16 +57,16 @@ You are a data analyst. Write a concise executive-level narrative based on these
 Focus on key findings, outliers, correlations, data quality issues, and the forecast. Use clear, non-technical language.
 """
                 response = client.models.generate_content(
-                    model="gemini-2.0-flash",
+                    model=gemini_model(),
                     contents=prompt
                 )
                 return response.text.strip()
 
-            return _call_with_retry(_ai_call)
+            narrative = _call_with_retry(_ai_call)
+            if narrative:
+                return narrative
 
         except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
-                return _fallback_narrative(profile_summary, chart_plan, forecast_result)
-            raise
+            logging.getLogger(__name__).warning("Gemini summary unavailable (%s). Using a statistical summary.", type(e).__name__)
 
     return _fallback_narrative(profile_summary, chart_plan, forecast_result)

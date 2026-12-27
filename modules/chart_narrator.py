@@ -3,6 +3,7 @@ import time
 import random
 import pandas as pd
 from dotenv import load_dotenv
+from modules.gemini_config import gemini_model
 
 load_dotenv()
 
@@ -37,7 +38,8 @@ def _fallback_narration(chart, df):
             mi = round(df[col].min(), 2)
             descriptions.append(f"**{col}** ranges from {mi} to {mx} with an average of {mn}")
         else:
-            top = df[col].value_counts().index[0] if not df[col].empty else "N/A"
+            counts = df[col].value_counts()
+            top = counts.index[0] if not counts.empty else "N/A"
             n_unique = df[col].nunique()
             descriptions.append(f"**{col}** has {n_unique} unique values; most common is '{top}'")
 
@@ -69,16 +71,16 @@ You are a data analyst. Explain the following chart for a business reader:
 In 2-3 sentences, describe what this chart shows, mention any visible trends, clusters, or outliers, and provide an actionable insight if possible.
 """
                 response = client.models.generate_content(
-                    model="gemini-2.0-flash",
+                    model=gemini_model(),
                     contents=prompt
                 )
                 return response.text.strip()
 
-            return _call_with_retry(_ai_call)
+            narration = _call_with_retry(_ai_call)
+            if narration:
+                return narration
 
-        except Exception as e:
-            if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e) or "quota" in str(e).lower():
-                return _fallback_narration(chart, df)
-            return f"AI narration unavailable: {e}"
+        except Exception:
+            return _fallback_narration(chart, df)
 
     return _fallback_narration(chart, df)

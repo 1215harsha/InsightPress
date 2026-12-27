@@ -1,27 +1,29 @@
 from fpdf import FPDF
+from matplotlib import get_data_path
 import os
-import tempfile
 import json
-import textwrap
+from pathlib import Path
+from modules.forecast_metrics import format_error_rate
 
 
 class InsightPressPDF(FPDF):
     def header(self):
         self.set_fill_color(30, 30, 60)
         self.rect(0, 0, 210, 18, 'F')
-        self.set_font('Helvetica', 'B', 12)
+        self.set_xy(self.l_margin, 0)
+        self.set_font('DejaVu', 'B', 12)
         self.set_text_color(255, 255, 255)
         self.cell(0, 18, 'InsightPress | Automated Data Analysis Report', align='C')
-        self.ln(5)
+        self.set_y(23)
 
     def footer(self):
         self.set_y(-15)
-        self.set_font('Helvetica', 'I', 8)
+        self.set_font('DejaVu', 'I', 8)
         self.set_text_color(150, 150, 150)
         self.cell(0, 10, f'Page {self.page_no()}', align='C')
 
     def section_title(self, title):
-        self.set_font('Helvetica', 'B', 13)
+        self.set_font('DejaVu', 'B', 13)
         self.set_fill_color(45, 62, 80)
         self.set_text_color(255, 255, 255)
         self.cell(0, 10, title, ln=True, fill=True)
@@ -29,32 +31,32 @@ class InsightPressPDF(FPDF):
         self.ln(2)
 
     def body_text(self, text, font_size=10):
-        self.set_font('Helvetica', '', font_size)
+        self.set_font('DejaVu', '', font_size)
         self.set_text_color(50, 50, 50)
-        # wrap long text
-        for line in text.split('\n'):
-            wrapped = textwrap.wrap(line, width=110) or ['']
-            for wl in wrapped:
-                self.cell(0, 6, wl, ln=True)
+        self.multi_cell(0, 5, text, new_x='LMARGIN', new_y='NEXT')
         self.ln(2)
 
     def kv_row(self, key, value):
-        self.set_font('Helvetica', 'B', 9)
+        self.set_font('DejaVu', 'B', 9)
         self.set_text_color(30, 30, 60)
         self.cell(60, 6, str(key) + ':', border='B')
-        self.set_font('Helvetica', '', 9)
+        self.set_font('DejaVu', '', 9)
         self.set_text_color(50, 50, 50)
-        self.cell(0, 6, str(value)[:100], border='B', ln=True)
+        self.multi_cell(0, 6, str(value), border='B', new_x='LMARGIN', new_y='NEXT')
 
 
 def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, forecast, narrative,
                 quality_notes=None, recommendations=None):
     pdf = InsightPressPDF()
+    fonts = Path(get_data_path()) / 'fonts' / 'ttf'
+    pdf.add_font('DejaVu', fname=fonts / 'DejaVuSans.ttf')
+    pdf.add_font('DejaVu', 'B', fonts / 'DejaVuSans-Bold.ttf')
+    pdf.add_font('DejaVu', 'I', fonts / 'DejaVuSans-Oblique.ttf')
     pdf.set_auto_page_break(auto=True, margin=20)
     pdf.add_page()
 
     # ---- Cover / Title ----
-    pdf.set_font('Helvetica', 'B', 22)
+    pdf.set_font('DejaVu', 'B', 22)
     pdf.set_text_color(30, 30, 60)
     pdf.ln(10)
     pdf.multi_cell(0, 12, cover_title, align='C')
@@ -70,10 +72,12 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
     if isinstance(data_profile, dict):
         for k, v in data_profile.items():
             if isinstance(v, dict):
-                pdf.set_font('Helvetica', 'B', 9)
+                pdf.set_font('DejaVu', 'B', 9)
                 pdf.cell(0, 6, f'  {k}:', ln=True)
                 for sk, sv in list(v.items())[:20]:
                     pdf.kv_row(f'    {sk}', sv)
+            elif isinstance(v, list):
+                pdf.body_text(f"{k}: {', '.join(map(str, v))}", font_size=9)
             else:
                 pdf.kv_row(k, v)
     else:
@@ -88,40 +92,34 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
 
     # ---- Charts ----
     if chart_infos:
-        pdf.section_title('Charts & Visual Explanations')
-        for chart, narration in zip(chart_infos, chart_narrations or []):
-            pdf.set_font('Helvetica', 'B', 11)
-            pdf.set_text_color(30, 30, 60)
-            title = chart.get('title', 'Chart')[:90]
-            pdf.cell(0, 8, title, ln=True)
-            img_path = chart.get('img_path')
-            if img_path and os.path.exists(img_path):
-                try:
-                    pdf.image(img_path, x=15, w=175)
-                except Exception:
-                    pass
-            pdf.set_font('Helvetica', 'I', 9)
-            pdf.set_text_color(80, 80, 80)
+        narrations = chart_narrations or []
+        for index, chart in enumerate(chart_infos):
+            narration = narrations[index] if index < len(narrations) else None
+            with pdf.unbreakable() as block:
+                if index == 0:
+                    block.section_title('Charts & Visual Explanations')
+                block.set_font('DejaVu', 'B', 11)
+                block.set_text_color(30, 30, 60)
+                block.multi_cell(0, 7, chart.get('title', 'Chart'), new_x='LMARGIN', new_y='NEXT')
+                img_path = chart.get('img_path')
+                if img_path and os.path.exists(img_path):
+                    block.image(img_path, x=15, w=175, h=115, keep_aspect_ratio=True)
             if narration:
-                for line in textwrap.wrap(narration, width=110):
-                    pdf.cell(0, 5, line, ln=True)
-            pdf.ln(6)
+                pdf.body_text(narration, font_size=9)
+            pdf.ln(4)
 
     # ---- Forecast ----
     if forecast:
-        pdf.section_title('ML Forecasting')
-        plot_path = forecast.get('plot') or forecast.get('forecast_plot')
-        if plot_path and os.path.exists(plot_path):
-            try:
-                pdf.image(plot_path, x=15, w=175)
-            except Exception:
-                pass
+        with pdf.unbreakable() as block:
+            block.section_title('ML Forecasting')
+            plot_path = forecast.get('plot') or forecast.get('forecast_plot')
+            if plot_path and os.path.exists(plot_path):
+                block.image(plot_path, x=15, w=175, h=115, keep_aspect_ratio=True)
         explanation = forecast.get('explanation', '')
         if explanation:
             pdf.body_text(explanation)
-        mape = forecast.get('mape')
-        if mape is not None:
-            pdf.kv_row('MAPE', str(round(float(mape), 4)) if str(mape) != 'nan' else 'N/A')
+        pdf.kv_row('In-sample MAPE', format_error_rate(forecast.get('mape')))
+        pdf.kv_row('In-sample SMAPE', format_error_rate(forecast.get('smape')))
         pdf.ln(4)
 
     # ---- Quality Notes ----
@@ -135,10 +133,4 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
         pdf.body_text(recommendations)
 
     # ---- Output bytes ----
-    with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as f:
-        tmp_path = f.name
-    pdf.output(tmp_path)
-    with open(tmp_path, 'rb') as f:
-        pdf_bytes = f.read()
-    os.unlink(tmp_path)
-    return pdf_bytes
+    return bytes(pdf.output())

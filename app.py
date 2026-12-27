@@ -1,9 +1,12 @@
 import streamlit as st
-import tempfile
+from hashlib import sha256
+from html import escape
+from uuid import uuid4
 from modules.profiler import profile_data
 from modules.chart_planner import plan_charts
 from modules.visual_builder import build_charts
 from modules.forecaster import forecast_series
+from modules.forecast_metrics import format_error_rate
 from modules.narrator import generate_narrative
 from modules.chart_narrator import narrate_chart
 
@@ -12,7 +15,6 @@ from modules.aws_utils import upload_to_s3
 from datetime import datetime
 import pandas as pd
 import os
-import json
 
 # Custom CSS for modern styling
 st.set_page_config(
@@ -493,7 +495,7 @@ with st.sidebar:
     st.markdown("---")
     st.markdown("### 🔑 Gemini API Key")
     st.markdown("""
-Free tier gives **50 requests/day**. If you hit the limit the app switches to offline mode automatically.
+If Gemini is unavailable, InsightPress uses local rules and statistical summaries.
 
 Get a free key → [ai.google.dev](https://ai.google.dev)
 
@@ -513,6 +515,8 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.info("💡 **Tip:** Don't have a dataset? Download the **sample CSV** from the sidebar to get started instantly.")
+if os.getenv('GOOGLE_API_KEY'):
+    st.caption('Gemini is enabled. Dataset profiles and small samples may be sent to Google to generate chart explanations and summaries.')
 
 uploaded_file = st.file_uploader(
     "Choose a CSV file to analyze", 
@@ -522,7 +526,25 @@ uploaded_file = st.file_uploader(
 
 
 if uploaded_file:
-    df = pd.read_csv(uploaded_file)
+    dataset_id = sha256(uploaded_file.getbuffer()).hexdigest()
+    if st.session_state.get('dataset_id') != dataset_id:
+        for key in ('dataframe', 'profile', 'chart_plan', 'chart_infos',
+                    'chart_narrations', 'forecast_result', 'narrative', 'pdf_bytes',
+                    'forecast_date', 'forecast_target'):
+            st.session_state.pop(key, None)
+        st.session_state['dataset_id'] = dataset_id
+
+    if 'dataframe' not in st.session_state:
+        try:
+            df = pd.read_csv(uploaded_file)
+        except (UnicodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as error:
+            st.error(f"Could not read this CSV: {error}")
+            st.stop()
+        if df.empty:
+            st.error("The CSV must contain at least one data row.")
+            st.stop()
+        st.session_state['dataframe'] = df
+    df = st.session_state['dataframe']
     st.markdown("""
     <div class="success-box">
         ✅ CSV uploaded successfully! Starting automated analysis...
@@ -538,7 +560,9 @@ if uploaded_file:
     
     with st.spinner("🔍 Analyzing your data structure and patterns..."):
         try:
-            profile_json, profile_summary = profile_data(df)
+            if 'profile' not in st.session_state:
+                st.session_state['profile'] = profile_data(df)
+            profile_json, profile_summary = st.session_state['profile']
         except Exception as e:
             st.error(f"Error during data profiling: {e}")
             st.stop()
@@ -593,7 +617,9 @@ if uploaded_file:
     
     with st.spinner("🎯 Selecting the most insightful charts for your data..."):
         try:
-            chart_plan = plan_charts(profile_json)
+            if 'chart_plan' not in st.session_state:
+                st.session_state['chart_plan'] = plan_charts(profile_json, profile_summary)
+            chart_plan = st.session_state['chart_plan']
             if chart_plan:
                 st.success(f"✅ {len(chart_plan)} charts planned successfully.")
         except Exception as e:
@@ -605,7 +631,7 @@ if uploaded_file:
                     "To restore AI features: get a new API key at [ai.google.dev](https://ai.google.dev) and update your `.env` file."
                 )
                 from modules.chart_planner import _rule_based_plan
-                chart_plan = _rule_based_plan(profile_json)
+                chart_plan = _rule_based_plan(profile_summary)
             else:
                 st.error(f"Error planning charts: {e}")
                 chart_plan = []
@@ -619,15 +645,17 @@ if uploaded_file:
             
             st.markdown(f"""
             <div style="background: white; padding: 1rem; border-radius: 8px; border-left: 4px solid #667eea; margin: 0.5rem 0;">
-                <strong>Chart {i}: {chart_type}</strong><br>
-                <small>📊 Columns: {', '.join(columns) if columns else 'Auto-selected'}</small><br>
-                <small>💡 Why: {rationale}</small>
+                <strong>Chart {i}: {escape(chart_type)}</strong><br>
+                <small>📊 Columns: {escape(', '.join(columns)) if columns else 'Auto-selected'}</small><br>
+                <small>💡 Why: {escape(rationale)}</small>
             </div>
             """, unsafe_allow_html=True)
 
     with st.spinner("🎨 Generating beautiful visualizations..."):
         try:
-            chart_infos = build_charts(df, chart_plan)
+            if 'chart_infos' not in st.session_state:
+                st.session_state['chart_infos'] = build_charts(df, chart_plan)
+            chart_infos = st.session_state['chart_infos']
         except Exception as e:
             st.error(f"Error building visualizations: {e}")
             chart_infos = []
@@ -638,7 +666,7 @@ if uploaded_file:
             # Chart header
             st.markdown(f"""
             <div style="display: flex; align-items: center; margin-bottom: 1rem;">
-                <h3 style="margin: 0; color: #667eea;">📈 {chart['title']}</h3>
+                <h3 style="margin: 0; color: #667eea;">📈 {escape(chart['title'])}</h3>
                 <div style="margin-left: auto; background: linear-gradient(135deg, #667eea, #764ba2); color: white; padding: 0.5rem 1rem; border-radius: 20px; font-size: 0.8rem; font-weight: 600;">
                     Chart {i+1}
                 </div>
@@ -657,8 +685,8 @@ if uploaded_file:
                 st.markdown(f"""
                 <div style="background: linear-gradient(135deg, #f8f9fa, #e9ecef); padding: 1.5rem; border-radius: 10px; border-left: 4px solid #667eea; height: fit-content;">
                     <h4 style="margin: 0 0 1rem 0; color: #667eea;">📊 Chart Details</h4>
-                    <p style="margin: 0.5rem 0;"><strong>Type:</strong> {chart.get('type', 'Unknown')}</p>
-                    <p style="margin: 0.5rem 0;"><strong>Columns:</strong> {', '.join(chart.get('columns', []))}</p>
+                    <p style="margin: 0.5rem 0;"><strong>Type:</strong> {escape(chart.get('type', 'Unknown'))}</p>
+                    <p style="margin: 0.5rem 0;"><strong>Columns:</strong> {escape(', '.join(chart.get('columns', [])))}</p>
                     <p style="margin: 0.5rem 0;"><strong>Status:</strong> ✅ Generated</p>
                 </div>
                 """, unsafe_allow_html=True)
@@ -672,15 +700,8 @@ if uploaded_file:
     
     if 'chart_narrations' not in st.session_state:
         st.session_state['chart_narrations'] = None
-    if 'plan_hash' not in st.session_state:
-        st.session_state['plan_hash'] = None
-
-    current_plan_hash = json.dumps([
-        {"type": c.get('type'), "columns": c.get('columns'), "rationale": c.get('rationale')}
-        for c in chart_plan
-    ], sort_keys=True)
-
-    if st.button("🤖 Generate AI Explanations") or (st.session_state['chart_narrations'] is None and st.session_state['plan_hash'] != current_plan_hash):
+    if st.button("🤖 Generate AI Explanations") or st.session_state['chart_narrations'] is None:
+        st.session_state.pop('pdf_bytes', None)
         with st.spinner("🧠 AI is analyzing your charts and generating insights..."):
             narrs = []
             for chart in chart_infos:
@@ -689,14 +710,13 @@ if uploaded_file:
                 except Exception as e:
                     narrs.append(f"Could not generate narration: {e}")
             st.session_state['chart_narrations'] = narrs
-            st.session_state['plan_hash'] = current_plan_hash
 
     chart_narrations = st.session_state['chart_narrations'] or []
     for i, (chart, narration) in enumerate(zip(chart_infos, chart_narrations)):
         st.markdown(f"""
         <div style="background: white; padding: 1.5rem; border-radius: 10px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); margin: 1rem 0; border-left: 4px solid #f093fb;">
-            <h4>📊 {chart['title']}</h4>
-            <p style="color: #666; line-height: 1.6;">{narration}</p>
+            <h4>📊 {escape(chart['title'])}</h4>
+            <p style="color: #666; line-height: 1.6;">{escape(narration)}</p>
         </div>
         """, unsafe_allow_html=True)
 
@@ -718,6 +738,7 @@ if uploaded_file:
                 "📅 Date Column", 
                 options=[c for c in df.columns if c in df.columns], 
                 index=(list(df.columns).index('date') if 'date' in df.columns else 0),
+                key='forecast_date',
                 help="Select the column containing date/time information"
             )
             numeric_cols = list(df.select_dtypes(include='number').columns)
@@ -725,6 +746,7 @@ if uploaded_file:
                 "📊 Target Column", 
                 options=numeric_cols if numeric_cols else [''], 
                 index=(numeric_cols.index('cases') if 'cases' in numeric_cols else 0 if numeric_cols else 0),
+                key='forecast_target',
                 help="Select the numeric column you want to forecast"
             )
         with col2:
@@ -744,6 +766,8 @@ if uploaded_file:
             )
 
     if st.button("🚀 Run Forecast"):
+        st.session_state.pop('narrative', None)
+        st.session_state.pop('pdf_bytes', None)
         with st.spinner("🔮 Running advanced forecasting algorithms..."):
             try:
                 st.session_state['forecast_result'] = forecast_series(
@@ -765,28 +789,20 @@ if uploaded_file:
         # Display forecast metrics
         col1, col2, col3 = st.columns(3)
         with col1:
-            mape = forecast_result.get('mape', 'N/A')
-            if isinstance(mape, (int, float)):
-                mape_display = f"{mape:.2f}%" if mape < 1000 else f"{mape:.2e}"
-            else:
-                mape_display = str(mape)
+            mape_display = format_error_rate(forecast_result.get('mape'))
             st.markdown(f"""
             <div class="metric-card">
                 <div class="metric-value">{mape_display}</div>
-                <div class="metric-label">MAPE</div>
+                <div class="metric-label">In-sample MAPE</div>
             </div>
             """, unsafe_allow_html=True)
         
         with col2:
-            smape = forecast_result.get('smape', 'N/A')
-            if isinstance(smape, (int, float)):
-                smape_display = f"{smape:.2f}%" if smape < 1000 else f"{smape:.2e}"
-            else:
-                smape_display = str(smape)
+            smape_display = format_error_rate(forecast_result.get('smape'))
             st.markdown(f"""
             <div class="metric-card">
                 <div class="metric-value">{smape_display}</div>
-                <div class="metric-label">SMAPE</div>
+                <div class="metric-label">In-sample SMAPE</div>
             </div>
             """, unsafe_allow_html=True)
         
@@ -807,48 +823,44 @@ if uploaded_file:
             st.markdown(f"""
             <div style="background: #f8f9fa; padding: 1.5rem; border-radius: 8px; margin: 1rem 0;">
                 <h4>💡 Forecast Analysis</h4>
-                <p>{forecast_result['explanation']}</p>
+                <p>{escape(forecast_result['explanation'])}</p>
             </div>
             """, unsafe_allow_html=True)
 
-    # 5. Narrative Generation (Gemini or GPT) – on demand, cached
+    # 5. Executive summary and PDF report
     st.markdown("""
     <div class="section-header">
         📋 Executive Summary Generation
     </div>
     """, unsafe_allow_html=True)
     
-    if 'narrative' not in st.session_state:
-        st.session_state['narrative'] = None
-    if st.button("📝 Generate Executive Summary"):
+    generate_summary = st.button("📝 Generate Executive Summary")
+    st.markdown("### 📄 PDF Report Generation")
+    generate_pdf = st.button("📄 Generate Professional PDF Report")
+
+    if generate_summary or (generate_pdf and not st.session_state.get('narrative')):
+        st.session_state.pop('pdf_bytes', None)
         with st.spinner("🧠 AI is crafting a comprehensive executive summary..."):
             try:
                 st.session_state['narrative'] = generate_narrative(profile_summary, chart_plan, forecast_result)
             except Exception as e:
                 st.error(f"Error generating narrative: {e}")
                 st.session_state['narrative'] = None
-    narrative = st.session_state['narrative']
+    narrative = st.session_state.get('narrative')
     if narrative:
         st.markdown(f"""
         <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 2rem; border-radius: 10px; margin: 1rem 0;">
             <h3 style="color: white; margin: 0 0 1rem 0;">📋 Executive Summary</h3>
             <div style="background: rgba(255,255,255,0.1); padding: 1.5rem; border-radius: 8px; line-height: 1.6;">
-                {narrative}
+                {escape(narrative)}
             </div>
         </div>
         """, unsafe_allow_html=True)
 
-    # 6. PDF Generation
-    st.markdown("""
-    <div class="section-header">
-        📄 PDF Report Generation
-    </div>
-    """, unsafe_allow_html=True)
-    
-    if st.button("📄 Generate Professional PDF Report"):
+    if generate_pdf and narrative:
         with st.spinner("📋 Composing your professional report..."):
             try:
-                pdf_bytes = compose_pdf(
+                st.session_state['pdf_bytes'] = compose_pdf(
                     cover_title="InsightPress - Automated Data-to-Insight PDF",
                     data_profile=profile_summary,
                     chart_infos=chart_infos,
@@ -856,38 +868,31 @@ if uploaded_file:
                     forecast=forecast_result,
                     narrative=narrative
                 )
-                st.markdown("""
-                <div class="success-box">
-                    🎉 PDF Report Generated Successfully!
-                </div>
-                """, unsafe_allow_html=True)
-                
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.download_button(
-                        label="📥 Download PDF Report",
-                        data=pdf_bytes,
-                        file_name="insightpress_report.pdf",
-                        mime="application/pdf",
-                        help="Download your comprehensive data analysis report"
-                    )
-                
-                with col2:
-                    st.markdown("### ☁️ AWS S3 Upload (Free Tier)")
-                    bucket_name = st.text_input("Enter S3 Bucket Name")
-                    if st.button("☁️ Upload to S3"):
-                        if not bucket_name:
-                            st.warning("Please enter a bucket name.")
-                        else:
-                            with st.spinner("Uploading to AWS S3..."):
-                                obj_name = f"insightpress_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
-                                success, msg = upload_to_s3(pdf_bytes, bucket_name, obj_name)
-                                if success:
-                                    st.success(msg)
-                                else:
-                                    st.error(msg)
             except Exception as e:
-                st.error(f"Error generating or uploading PDF: {e}")
+                st.session_state.pop('pdf_bytes', None)
+                st.error(f"Error generating PDF: {e}")
+
+    pdf_bytes = st.session_state.get('pdf_bytes')
+    if pdf_bytes:
+        st.success("PDF report generated successfully.")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.download_button(
+                label="📥 Download PDF Report",
+                data=pdf_bytes,
+                file_name="insightpress_report.pdf",
+                mime="application/pdf",
+            )
+        with col2:
+            bucket_name = os.getenv('INSIGHTPRESS_S3_BUCKET')
+            if bucket_name and st.button("☁️ Upload to S3"):
+                with st.spinner("Uploading to AWS S3..."):
+                    obj_name = f"insightpress_report_{datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex}.pdf"
+                    success, msg = upload_to_s3(pdf_bytes, bucket_name, obj_name)
+                    if success:
+                        st.success(msg)
+                    else:
+                        st.error(msg)
 
 # Close main container
 st.markdown("""

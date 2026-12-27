@@ -3,9 +3,11 @@ import json
 import re
 import time
 import random
+import logging
 import pandas as pd
 import numpy as np
 from dotenv import load_dotenv
+from modules.gemini_config import gemini_model
 
 load_dotenv()
 
@@ -39,7 +41,7 @@ def _rule_based_plan(profile_json):
         col_type = str(meta.get("type", "")).upper()
         if col_type in ("DATE", "DATETIME", "TIMESERIES") or "DATE" in col.upper() or col.lower() in ("date", "ds", "timestamp", "time", "month", "year"):
             date_cols.append(col)
-        elif col_type in ("NUMERIC", "REAL", "INT", "FLOAT", "INTEGER"):
+        elif col_type in ("NUMERIC", "REAL", "INT", "FLOAT", "INTEGER") or pd.api.types.is_numeric_dtype(meta.get("type")):
             numeric_cols.append(col)
         elif col_type in ("CATEGORICAL", "BOOLEAN", "TEXT", "OBJECT"):
             cat_cols.append(col)
@@ -112,7 +114,7 @@ def _call_with_retry(fn, max_retries=3, base_delay=5):
 
 
 # ── Main function ──────────────────────────────────────────────────────────────
-def plan_charts(profile_json):
+def plan_charts(profile_json, profile_summary):
     api_key = os.getenv("GOOGLE_API_KEY")
 
     # Try AI first; fall back to rule-based on quota errors
@@ -129,8 +131,9 @@ Do not include any explanations or extra text, just the JSON array.
 Data Profile: {profile_json}
 """
                 response = client.models.generate_content(
-                    model="gemini-2.0-flash",
-                    contents=prompt
+                    model=gemini_model(),
+                    contents=prompt,
+                    config={"response_mime_type": "application/json"},
                 )
                 text = response.text.strip()
                 if text.startswith("```json"):
@@ -142,17 +145,22 @@ Data Profile: {profile_json}
                 text = text.strip()
                 match = re.search(r'(\[.*\])', text, re.DOTALL)
                 json_str = match.group(1) if match else text
-                return json.loads(json_str)
+                plan = json.loads(json_str)
+                if not isinstance(plan, list) or not all(
+                    isinstance(chart, dict)
+                    and isinstance(chart.get('type'), str)
+                    and isinstance(chart.get('columns'), list)
+                    and all(isinstance(column, str) for column in chart['columns'])
+                    and isinstance(chart.get('rationale'), str)
+                    for chart in plan
+                ):
+                    raise ValueError('Invalid Gemini chart plan')
+                return plan[:6]
 
             return _call_with_retry(_ai_call)
 
-        except Exception as e:
-            err_str = str(e)
-            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str or "quota" in err_str.lower():
-                # Quota exhausted — silently fall back to rule-based
-                print(f"[InsightPress] Gemini quota exhausted, using rule-based chart planner.")
-                return _rule_based_plan(profile_json)
-            raise  # re-raise unexpected errors
+        except Exception as error:
+            logging.getLogger(__name__).warning('Gemini chart plan unavailable (%s). Using local rules.', type(error).__name__)
 
     # No API key at all — use rule-based
-    return _rule_based_plan(profile_json)
+    return _rule_based_plan(profile_summary)

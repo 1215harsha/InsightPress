@@ -1,6 +1,7 @@
 streamlit
 pandas
 ydata-profiling
+setuptools<81  # ydata-profiling imports pkg_resources
 matplotlib
 prophet
 google-genai

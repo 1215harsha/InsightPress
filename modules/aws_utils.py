@@ -8,7 +8,7 @@ def _get_aws_credentials():
     """Get AWS credentials from env vars or Streamlit secrets."""
     key_id = os.getenv('AWS_ACCESS_KEY_ID')
     secret = os.getenv('AWS_SECRET_ACCESS_KEY')
-    region = os.getenv('AWS_DEFAULT_REGION', 'us-east-1')
+    region = os.getenv('AWS_DEFAULT_REGION')
 
     # Fall back to Streamlit secrets if env vars not set
     if not key_id or not secret:
@@ -19,7 +19,7 @@ def _get_aws_credentials():
         except Exception:
             pass
 
-    return key_id, secret, region
+    return key_id, secret, region or 'us-east-1'
 
 
 def upload_to_s3(file_bytes, bucket_name, object_name):
