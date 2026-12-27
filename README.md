@@ -2,7 +2,7 @@
   <img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&height=200&section=header&text=InsightPress&fontSize=60&fontAlignY=35&desc=Automated%20Data-to-Insight%20Platform&descAlignY=55&descAlign=50" />
 
   <p align="center">
-    <strong>A student project for CSV analysis, forecasting, and PDF reporting</strong>
+    <strong>Transform Your Data into Beautiful Insights with AI-Powered Analysis & Forecasting 🚀</strong>
   </p>
 
   <p align="center">
@@ -37,21 +37,21 @@ The public demo uses local analysis and summaries. The deployed source is on the
 
 ## 🌟 Overview
 
-I built InsightPress as a student project to practice taking a dataset from raw CSV to a report someone else can read. I wanted one place to check data quality, explore charts, try a forecast, and export the results.
+**InsightPress** is a next-generation, AI-driven data analytics platform designed to bridge the gap between raw data and actionable intelligence. Simply upload a CSV file, and watch as InsightPress automatically profiles your data, generates AI-recommended visualizations, crafts executive narratives, and builds predictive time-series forecasts. 
 
-Working on the project gave me hands-on experience with pandas, time-series forecasting, PDF generation, and deploying a Python app on Streamlit Community Cloud.
+End your analysis by exporting a beautifully formatted, professional **PDF Report** with a single click.
 
 ---
 
 ## ✨ Key Features
 
 - 📊 **Automated Data Profiling:** Instantly analyze row counts, missing data, and column types.
-- **Chart suggestions:** Generate charts from the dataset profile, with optional Gemini assistance.
+- 🤖 **AI Chart Planning:** Let AI decide the best ways to visualize your data based on statistical patterns.
 - 🎨 **Beautiful Visualizations:** Generates high-quality, aesthetically pleasing charts and graphs.
 - 📝 **AI Narratives & Explanations:** Get human-readable explanations for every chart generated.
 - 🔮 **Advanced Forecasting:** Time-series forecasting using Prophet, ARIMA, or ML models with auto-detection.
 - 📄 **One-Click PDF Reports:** Compose all insights, charts, and forecasts into a professional executive summary.
-- **Streamlit workspace:** Separate views for data preview, charts, forecasting, and PDF reports.
+- 💎 **Stunning UI/UX:** Built with a modern glassmorphism design, floating elements, and a cyber-aesthetic layout.
 
 ---
 
@@ -59,7 +59,7 @@ Working on the project gave me hands-on experience with pandas, time-series fore
 
 | Component | Technology |
 | --- | --- |
-| **Frontend** | Streamlit, custom CSS |
+| **Frontend** | Streamlit, Custom CSS (Glassmorphism) |
 | **Data Processing** | Pandas, NumPy |
 | **Visualization** | Matplotlib |
 | **AI/ML Engine** | Prophet, ARIMA, Scikit-Learn |
