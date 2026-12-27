@@ -23,6 +23,18 @@
 
 <br />
 
+## Demo
+
+**[Open InsightPress](https://insightpress-harsha.streamlit.app/)**
+
+Upload a CSV or load the bundled retail sales dataset to try the deployed app.
+
+- Preview the dataset and inspect missing values, duplicate rows, and column types.
+- Explore generated charts and download a PDF with the dataset profile, charts, and an executive summary.
+- Run time-series forecasts with Prophet, ARIMA, or gradient boosting and export the predictions as CSV.
+
+The public demo uses local analysis and summaries. The deployed source is on the [`streamlit-deploy` branch](https://github.com/1215harsha/InsightPress/tree/streamlit-deploy).
+
 ## 🌟 Overview
 
 **InsightPress** is a next-generation, AI-driven data analytics platform designed to bridge the gap between raw data and actionable intelligence. Simply upload a CSV file, and watch as InsightPress automatically profiles your data, generates AI-recommended visualizations, crafts executive narratives, and builds predictive time-series forecasts. 
