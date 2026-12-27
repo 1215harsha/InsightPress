@@ -1,7 +1,8 @@
 streamlit
 pandas
-ydata-profiling
-setuptools<81  # ydata-profiling imports pkg_resources
+ydata-profiling; python_version < "3.14"
+setuptools<81; python_version < "3.14"  # ydata-profiling imports pkg_resources
+fg-data-profiling>=4.20,<5; python_version >= "3.14"
 matplotlib
 prophet
 google-genai
