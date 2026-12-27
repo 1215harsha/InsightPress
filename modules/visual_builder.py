@@ -1,6 +1,6 @@
 import matplotlib.pyplot as plt
 import tempfile
-import os
+from textwrap import fill
 import numpy as np
 import pandas as pd
 
@@ -24,7 +24,8 @@ def build_charts(df, chart_plan):
             chart_type = str(chart.get('type', '')).lower()
             cols = chart.get('columns', []) or []
             title = chart.get('rationale', '') or f"{chart_type.title()}: {', '.join(cols)}"
-            fig, ax = plt.subplots()
+            fig, ax = plt.subplots(figsize=(8.4, 4.6), dpi=140)
+            accent = '#28634f'
             img_path = tempfile.mktemp(suffix=".png")
 
             if "line" in chart_type:
@@ -55,7 +56,7 @@ def build_charts(df, chart_plan):
                     plt.close(fig)
                     continue
                 tmp = tmp.groupby(date_col, as_index=False)[target_col].sum().sort_values(date_col)
-                ax.plot(tmp[date_col], tmp[target_col])
+                ax.plot(tmp[date_col], tmp[target_col], color=accent, linewidth=1.6)
                 ax.set_xlabel(date_col)
                 ax.set_ylabel(target_col)
                 ax.set_title(title)
@@ -79,22 +80,23 @@ def build_charts(df, chart_plan):
                 tmp = df[[cat_col, val_col]].dropna()
                 tmp = tmp.groupby(cat_col, as_index=False)[val_col].sum()
                 tmp = tmp.sort_values(val_col, ascending=False).head(25)
-                ax.bar(tmp[cat_col], tmp[val_col])
-                ax.set_xticklabels(tmp[cat_col], rotation=90)
+                ax.bar(tmp[cat_col], tmp[val_col], color=accent)
+                ax.tick_params(axis='x', labelrotation=65)
                 ax.set_xlabel(cat_col)
                 ax.set_ylabel(val_col)
                 ax.set_title(title + " (bar fallback)")
 
             elif "bar" in chart_type:
                 cat_col = cols[0]
-                tmp = df[cat_col].astype(str).value_counts().head(25)
-                tmp.plot(kind='bar', ax=ax)
-                ax.set_xlabel(cat_col)
+                tmp = df[cat_col].astype(str).value_counts().head(12).sort_values()
+                tmp.plot(kind='barh', ax=ax, color=accent)
+                ax.set_xlabel('Rows')
+                ax.set_ylabel(cat_col)
                 ax.set_title(title)
 
             elif "hist" in chart_type:
                 num_col = cols[0]
-                df[num_col].astype(float).plot(kind='hist', bins=30, ax=ax, alpha=0.7)
+                df[num_col].astype(float).plot(kind='hist', bins=30, ax=ax, color=accent, alpha=0.75)
                 ax.set_xlabel(num_col)
                 ax.set_title(title)
 
@@ -104,7 +106,7 @@ def build_charts(df, chart_plan):
                 # downsample if too large for speed
                 if len(tmp) > 20000:
                     tmp = tmp.sample(20000, random_state=42)
-                tmp.plot.scatter(x=xcol, y=ycol, ax=ax)
+                tmp.plot.scatter(x=xcol, y=ycol, ax=ax, color=accent, alpha=0.45)
                 ax.set_xlabel(xcol)
                 ax.set_ylabel(ycol)
                 ax.set_title(title)
@@ -118,7 +120,11 @@ def build_charts(df, chart_plan):
                 plt.close(fig)
                 continue
 
-            plt.tight_layout()
+            ax.set_title(fill(ax.get_title(), width=66), loc='left', color='#172c24', fontsize=12)
+            ax.set_axisbelow(True)
+            ax.grid(axis='x' if 'bar' in chart_type else 'y', color='#e3ebe5', linewidth=0.8)
+            ax.spines[['top', 'right']].set_visible(False)
+            fig.tight_layout()
             fig.savefig(img_path)
             plt.close(fig)
             chart_infos.append({

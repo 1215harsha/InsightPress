@@ -407,6 +407,12 @@ def forecast_series(
         summary = forecast[['ds', 'yhat', 'yhat_lower', 'yhat_upper']].tail(10).to_dict()
     else:
         summary = forecast[['ds', 'yhat']].tail(10).to_dict()
+    if likely_cumulative:
+        predictions = pd.DataFrame({'date': forecast_daily.loc[future_mask, 'ds'], 'prediction': cum_future})
+    else:
+        predictions = forecast.loc[forecast['ds'] > data['ds'].max(), ['ds', 'yhat']].rename(
+            columns={'ds': 'date', 'yhat': 'prediction'}
+        )
     explanation = (
         f"Forecast of {target_col} over {date_col}. In-sample MAPE: {format_error_rate(mape)}. "
         f"In-sample SMAPE: {format_error_rate(smape)}. "
@@ -419,6 +425,7 @@ def forecast_series(
         'mape': mape,
         'explanation': explanation,
         'summary': summary,
+        'predictions': predictions,
         'date_column': date_col,
         'target_column': target_col,
         'smape': smape,

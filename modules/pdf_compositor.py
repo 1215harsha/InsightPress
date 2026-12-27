@@ -8,7 +8,7 @@ from modules.forecast_metrics import format_error_rate
 
 class InsightPressPDF(FPDF):
     def header(self):
-        self.set_fill_color(30, 30, 60)
+        self.set_fill_color(23, 44, 36)
         self.rect(0, 0, 210, 18, 'F')
         self.set_xy(self.l_margin, 0)
         self.set_font('DejaVu', 'B', 12)
@@ -24,7 +24,7 @@ class InsightPressPDF(FPDF):
 
     def section_title(self, title):
         self.set_font('DejaVu', 'B', 13)
-        self.set_fill_color(45, 62, 80)
+        self.set_fill_color(40, 99, 79)
         self.set_text_color(255, 255, 255)
         self.cell(0, 10, title, ln=True, fill=True)
         self.set_text_color(30, 30, 30)
@@ -38,7 +38,7 @@ class InsightPressPDF(FPDF):
 
     def kv_row(self, key, value):
         self.set_font('DejaVu', 'B', 9)
-        self.set_text_color(30, 30, 60)
+        self.set_text_color(23, 44, 36)
         self.cell(60, 6, str(key) + ':', border='B')
         self.set_font('DejaVu', '', 9)
         self.set_text_color(50, 50, 50)
@@ -57,7 +57,7 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
 
     # ---- Cover / Title ----
     pdf.set_font('DejaVu', 'B', 22)
-    pdf.set_text_color(30, 30, 60)
+    pdf.set_text_color(23, 44, 36)
     pdf.ln(10)
     pdf.multi_cell(0, 12, cover_title, align='C')
     pdf.ln(6)
@@ -99,7 +99,7 @@ def compose_pdf(cover_title, data_profile, chart_infos, chart_narrations, foreca
                 if index == 0:
                     block.section_title('Charts & Visual Explanations')
                 block.set_font('DejaVu', 'B', 11)
-                block.set_text_color(30, 30, 60)
+                block.set_text_color(23, 44, 36)
                 block.multi_cell(0, 7, chart.get('title', 'Chart'), new_x='LMARGIN', new_y='NEXT')
                 img_path = chart.get('img_path')
                 if img_path and os.path.exists(img_path):

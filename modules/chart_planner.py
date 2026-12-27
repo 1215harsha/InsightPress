@@ -114,8 +114,8 @@ def _call_with_retry(fn, max_retries=3, base_delay=5):
 
 
 # ── Main function ──────────────────────────────────────────────────────────────
-def plan_charts(profile_json, profile_summary):
-    api_key = os.getenv("GOOGLE_API_KEY")
+def plan_charts(profile_json, profile_summary, *, use_ai=True):
+    api_key = os.getenv("GOOGLE_API_KEY") if use_ai else None
 
     # Try AI first; fall back to rule-based on quota errors
     if api_key:

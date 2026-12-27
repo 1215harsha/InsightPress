@@ -47,8 +47,8 @@ def _fallback_narration(chart, df):
     return f"{title}: {summary}. Review this chart to identify patterns, outliers, or opportunities for optimization."
 
 
-def narrate_chart(chart, df):
-    api_key = os.getenv("GOOGLE_API_KEY")
+def narrate_chart(chart, df, *, use_ai=True):
+    api_key = os.getenv("GOOGLE_API_KEY") if use_ai else None
     try:
         cols = [c for c in chart.get("columns", []) if c in df.columns]
         sample = df[cols].head(10).to_dict(orient='records') if cols else []
